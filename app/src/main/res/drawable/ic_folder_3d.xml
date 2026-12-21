@@ -1,0 +1,50 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- Back flap of the folder (darker warm gold) -->
+    <path
+        android:pathData="M4,12 C4,9.79 5.79,8 8,8 L18.5,8 C19.8,8 21,8.6 21.8,9.6 L24.5,13 L40,13 C42.21,13 44,14.79 44,17 L44,36 C44,38.21 42.21,40 40,40 L8,40 C5.79,40 4,38.21 4,36 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="4"
+                android:startY="8"
+                android:endX="44"
+                android:endY="36"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFB300"/>
+                <item android:offset="1" android:color="#E68A00"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner white paper sheet peeking out -->
+    <path
+        android:pathData="M8,16 L40,16 L40,21 L8,21 Z"
+        android:fillColor="#FFF8E1"/>
+
+    <!-- Front flap of the folder (bright 3D glossy gold) -->
+    <path
+        android:pathData="M4,20 C4,17.79 5.79,16 8,16 L40,16 C42.21,16 44,17.79 44,20 L44,36 C44,38.21 42.21,40 40,40 L8,40 C5.79,40 4,38.21 4,36 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="24"
+                android:startY="16"
+                android:endX="24"
+                android:endY="40"
+                android:type="linear">
+                <item android:offset="0" android:color="#FFD54F"/>
+                <item android:offset="0.55" android:color="#FFCA28"/>
+                <item android:offset="1" android:color="#FFA000"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Top highlight edge for 3D depth -->
+    <path
+        android:pathData="M8,16.5 L40,16.5 C41.93,16.5 43.5,18.07 43.5,20 L43.5,20.8 C43.5,18.9 41.93,17.4 40,17.4 L8,17.4 C6.07,17.4 4.5,18.9 4.5,20.8 L4.5,20 C4.5,18.07 6.07,16.5 8,16.5 Z"
+        android:fillColor="#66FFFFFF"/>
+</vector>
