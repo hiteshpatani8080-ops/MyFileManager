@@ -1,12 +1,10 @@
 package com.myfilemanager.app
 
-import android.app.AlertDialog
+import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,109 +16,177 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.MimeTypeMap
-import android.widget.*
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.PopupMenu
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.bumptech.glide.Glide
-import com.google.android.material.card.MaterialCardView
-import java.io.*
+import com.github.junrar.Junrar
+import net.lingala.zip4j.ZipFile
+import java.io.File
 import java.text.SimpleDateFormat
-import java.util.*
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executor
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var recyclerFiles: RecyclerView
     private lateinit var tvTitle: TextView
     private lateinit var tvPath: TextView
-    private lateinit var btnBack: ImageButton
-    private lateinit var btnSearch: ImageButton
-    private lateinit var btnNewFolder: ImageButton
-    private lateinit var btnOptions: ImageButton
+    private lateinit var tvStorageLabel: TextView
+    private lateinit var tvEmpty: TextView
     private lateinit var etSearch: EditText
-    private lateinit var layoutPasteBar: LinearLayout
-    private lateinit var tvPasteInfo: TextView
-    private lateinit var btnCancelPaste: TextView
-    private lateinit var btnPasteHere: TextView
-    private lateinit var gridCategories: GridLayout
-    private lateinit var tabRecent: TextView
-    private lateinit var tabStorage: TextView
+    private lateinit var btnSearch: ImageButton
+    private lateinit var btnSort: ImageButton
+    private lateinit var btnViewToggle: ImageButton
+    private lateinit var btnMenu: ImageButton
+    private lateinit var btnNewFolder: ImageButton
+    private lateinit var btnToggleMore: TextView
+    private lateinit var btnGroupByType: TextView
+    private lateinit var rvCategories: RecyclerView
+    private lateinit var rvFiles: RecyclerView
+
+    private lateinit var btnActionSend: View
+    private lateinit var btnActionCopy: View
+    private lateinit var btnActionMove: View
+    private lateinit var btnActionDelete: View
+    private lateinit var btnActionMore: View
+
+    private val prefs by lazy { getSharedPreferences("fm_prefs", Context.MODE_PRIVATE) }
 
     private var currentDir: File = Environment.getExternalStorageDirectory()
-    private var displayedFiles: MutableList<File> = mutableListOf()
-    private var allCurrentFiles: List<File> = emptyList()
+    private val vaultDir: File
+        get() = File(Environment.getExternalStorageDirectory(), ".MyHiddenVault")
 
-    private var isGridView = false
+    private var allFiles: List<File> = emptyList()
+    private var displayedFiles: List<File> = emptyList()
+    private val selectedFiles = linkedSetOf<File>()
+
+    private var clipboardFiles: List<File> = emptyList()
+    private var isMoveOperation = false
+
+    private var sortMode = 0 // 0: Name, 1: Date, 2: Size, 3: Type
     private var showHidden = false
-    private var sortMode = 0 // 0=Name, 1=Date, 2=Size, 3=Type
-    private var isRecentMode = false
+    private var isCategoryExpanded = true
+    private var isGridView = false
+    private var inVaultMode = false
 
-    private var clipboardFile: File? = null
-    private var isCutOperation = false
+    private var iconSizeDp = 44 // 34: Small, 44: Medium, 56: Large
+    private var activeIconPack = "default" // default, minimal, or package name
 
-    private val prefs by lazy { getSharedPreferences("folder_colors", Context.MODE_PRIVATE) }
+    private lateinit var fileAdapter: FileAdapter
+    private lateinit var categoryAdapter: CategoryAdapter
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        applySavedTheme()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        recyclerFiles = findViewById(R.id.recyclerFiles)
+        loadSettings()
+        bindViews()
+        setupRecyclerViews()
+        setupListeners()
+        setupBackNavigation()
+
+        checkAndRequestPermissions()
+    }
+
+    private fun applySavedTheme() {
+        when (prefs.getInt("theme_mode", 0)) {
+            1 -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO)
+            2 -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)
+            else -> AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+        }
+    }
+
+    private fun loadSettings() {
+        showHidden = prefs.getBoolean("show_hidden", false)
+        iconSizeDp = prefs.getInt("icon_size_dp", 44)
+        activeIconPack = prefs.getString("icon_pack", "default") ?: "default"
+        sortMode = prefs.getInt("sort_mode", 0)
+    }
+
+    private fun bindViews() {
         tvTitle = findViewById(R.id.tvTitle)
         tvPath = findViewById(R.id.tvPath)
-        btnBack = findViewById(R.id.btnBack)
-        btnSearch = findViewById(R.id.btnSearch)
-        btnNewFolder = findViewById(R.id.btnNewFolder)
-        btnOptions = findViewById(R.id.btnOptions)
+        tvStorageLabel = findViewById(R.id.tvStorageLabel)
+        tvEmpty = findViewById(R.id.tvEmpty)
         etSearch = findViewById(R.id.etSearch)
-        layoutPasteBar = findViewById(R.id.layoutPasteBar)
-        tvPasteInfo = findViewById(R.id.tvPasteInfo)
-        btnCancelPaste = findViewById(R.id.btnCancelPaste)
-        btnPasteHere = findViewById(R.id.btnPasteHere)
-        gridCategories = findViewById(R.id.gridCategories)
-        tabRecent = findViewById(R.id.tabRecent)
-        tabStorage = findViewById(R.id.tabStorage)
+        btnSearch = findViewById(R.id.btnSearch)
+        btnSort = findViewById(R.id.btnSort)
+        btnViewToggle = findViewById(R.id.btnViewToggle)
+        btnMenu = findViewById(R.id.btnMenu)
+        btnNewFolder = findViewById(R.id.btnNewFolder)
+        btnToggleMore = findViewById(R.id.btnToggleMore)
+        btnGroupByType = findViewById(R.id.btnGroupByType)
+        rvCategories = findViewById(R.id.rvCategories)
+        rvFiles = findViewById(R.id.rvFiles)
 
-        checkStoragePermission()
-        setupButtons()
-        setupCategories()
-        loadDirectory(currentDir)
+        btnActionSend = findViewById(R.id.btnActionSend)
+        btnActionCopy = findViewById(R.id.btnActionCopy)
+        btnActionMove = findViewById(R.id.btnActionMove)
+        btnActionDelete = findViewById(R.id.btnActionDelete)
+        btnActionMore = findViewById(R.id.btnActionMore)
     }
 
-    private fun checkStoragePermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                try {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
-                    intent.data = Uri.parse("package:$packageName")
-                    startActivity(intent)
-                } catch (e: Exception) {
-                    val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                    startActivity(intent)
+    private fun setupRecyclerViews() {
+        val categories = listOf(
+            CategoryItem("Images", android.R.drawable.ic_menu_gallery, "image"),
+            CategoryItem("Videos", android.R.drawable.ic_media_play, "video"),
+            CategoryItem("Music", android.R.drawable.ic_lock_silent_mode_off, "audio"),
+            CategoryItem("Docs", android.R.drawable.ic_menu_edit, "doc"),
+            CategoryItem("APKs", android.R.drawable.ic_menu_manage, "apk"),
+            CategoryItem("Archives", android.R.drawable.ic_menu_save, "archive"),
+            CategoryItem("Download", android.R.drawable.stat_sys_download_done, "download"),
+            CategoryItem("Vault", android.R.drawable.ic_lock_lock, "vault")
+        )
+
+        categoryAdapter = CategoryAdapter(categories) { item ->
+            when (item.key) {
+                "download" -> {
+                    inVaultMode = false
+                    loadDirectory(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
                 }
+                "vault" -> openPrivateVault()
+                else -> showCategoryFiles(item.title, item.key)
             }
         }
+        rvCategories.layoutManager = GridLayoutManager(this, 4)
+        rvCategories.adapter = categoryAdapter
+
+        fileAdapter = FileAdapter(
+            onItemClick = { file ->
+                if (selectedFiles.isNotEmpty()) {
+                    toggleSelection(file)
+                } else if (file.isDirectory) {
+                    loadDirectory(file)
+                } else {
+                    openOrExtractFile(file)
+                }
+            },
+            onItemLongClick = { file ->
+                toggleSelection(file)
+            }
+        )
+        rvFiles.layoutManager = LinearLayoutManager(this)
+        rvFiles.adapter = fileAdapter
     }
 
-    private fun setupButtons() {
-        btnBack.setOnClickListener {
-            if (isRecentMode) {
-                isRecentMode = false
-                gridCategories.visibility = View.VISIBLE
-                loadDirectory(currentDir)
-            } else {
-                currentDir.parentFile?.let { parent ->
-                    if (parent.canRead()) {
-                        loadDirectory(parent)
-                    }
-                }
-            }
-        }
-
+    private fun setupListeners() {
         btnSearch.setOnClickListener {
             if (etSearch.visibility == View.VISIBLE) {
                 etSearch.visibility = View.GONE
@@ -140,210 +206,354 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        btnNewFolder.setOnClickListener { showCreateFolderDialog() }
-        btnOptions.setOnClickListener { showOptionsDialog() }
-
-        btnCancelPaste.setOnClickListener {
-            clipboardFile = null
-            layoutPasteBar.visibility = View.GONE
+        btnSort.setOnClickListener { showSortMenu(it) }
+        btnGroupByType.setOnClickListener {
+            sortMode = 3
+            prefs.edit().putInt("sort_mode", sortMode).apply()
+            applySortAndDisplay()
+            Toast.makeText(this, "Grouped by Type", Toast.LENGTH_SHORT).show()
         }
 
-        btnPasteHere.setOnClickListener {
-            val src = clipboardFile ?: return@setOnClickListener
-            val dest = File(currentDir, src.name)
-            try {
-                if (isCutOperation) {
-                    if (!src.renameTo(dest)) {
-                        copyRecursive(src, dest)
-                        src.deleteRecursively()
-                    }
-                    Toast.makeText(this, "Moved!", Toast.LENGTH_SHORT).show()
-                } else {
-                    copyRecursive(src, dest)
-                    Toast.makeText(this, "Copied!", Toast.LENGTH_SHORT).show()
-                }
-                clipboardFile = null
-                layoutPasteBar.visibility = View.GONE
-                loadDirectory(currentDir)
-            } catch (e: Exception) {
-                Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+        btnViewToggle.setOnClickListener {
+            isGridView = !isGridView
+            rvFiles.layoutManager = if (isGridView) {
+                GridLayoutManager(this, 3)
+            } else {
+                LinearLayoutManager(this)
             }
+            fileAdapter.notifyDataSetChanged()
         }
 
-        tabRecent.setOnClickListener {
-            isRecentMode = true
-            gridCategories.visibility = View.GONE
-            tabRecent.setTextColor(Color.parseColor("#4F8EF7"))
-            tabStorage.setTextColor(Color.parseColor("#888888"))
-            loadRecentFiles()
+        btnToggleMore.setOnClickListener {
+            isCategoryExpanded = !isCategoryExpanded
+            rvCategories.visibility = if (isCategoryExpanded) View.VISIBLE else View.GONE
+            btnToggleMore.text = if (isCategoryExpanded) "More ▲" else "More ▼"
         }
 
-        tabStorage.setOnClickListener {
-            isRecentMode = false
-            gridCategories.visibility = View.VISIBLE
-            tabStorage.setTextColor(Color.parseColor("#4F8EF7"))
-            tabRecent.setTextColor(Color.parseColor("#888888"))
-            loadDirectory(Environment.getExternalStorageDirectory())
+        btnNewFolder.setOnClickListener { showCreateFolderDialog() }
+        btnMenu.setOnClickListener { showMainMenu(it) }
+
+        btnActionSend.setOnClickListener { shareSelectedFiles() }
+        btnActionCopy.setOnClickListener { prepareClipboard(false) }
+        btnActionMove.setOnClickListener { prepareClipboard(true) }
+        btnActionDelete.setOnClickListener { confirmDeleteSelected() }
+        btnActionMore.setOnClickListener { showMoreActionMenu(it) }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    selectedFiles.isNotEmpty() -> {
+                        selectedFiles.clear()
+                        fileAdapter.notifyDataSetChanged()
+                        updateTitle()
+                    }
+                    etSearch.visibility == View.VISIBLE -> {
+                        etSearch.visibility = View.GONE
+                        etSearch.text.clear()
+                        filterFiles("")
+                    }
+                    inVaultMode -> {
+                        inVaultMode = false
+                        loadDirectory(Environment.getExternalStorageDirectory())
+                    }
+                    currentDir.absolutePath != Environment.getExternalStorageDirectory().absolutePath &&
+                            currentDir.parentFile != null -> {
+                        loadDirectory(currentDir.parentFile!!)
+                    }
+                    else -> finish()
+                }
+            }
+        })
+    }
+
+    private fun checkAndRequestPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                loadDirectory(currentDir)
+            }
+        } else {
+            val perms = arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            )
+            if (perms.any { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }) {
+                ActivityCompat.requestPermissions(this, perms, 1001)
+            } else {
+                loadDirectory(currentDir)
+            }
         }
     }
 
-    private fun setupCategories() {
-        findViewById<MaterialCardView>(R.id.catDocs).setOnClickListener {
-            loadCategoryFiles(listOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt"), "Docs")
-        }
-        findViewById<MaterialCardView>(R.id.catImages).setOnClickListener {
-            loadCategoryFiles(listOf("jpg", "jpeg", "png", "webp", "gif"), "Images", forceGrid = true)
-        }
-        findViewById<MaterialCardView>(R.id.catVideos).setOnClickListener {
-            loadCategoryFiles(listOf("mp4", "mkv", "avi", "mov", "3gp"), "Videos", forceGrid = true)
-        }
-        findViewById<MaterialCardView>(R.id.catMusic).setOnClickListener {
-            loadCategoryFiles(listOf("mp3", "wav", "m4a", "flac", "ogg"), "Music")
-        }
-        findViewById<MaterialCardView>(R.id.catArchives).setOnClickListener {
-            loadCategoryFiles(listOf("zip", "rar", "7z", "tar", "gz"), "Archives")
-        }
-        findViewById<MaterialCardView>(R.id.catApks).setOnClickListener {
-            loadCategoryFiles(listOf("apk"), "APKs")
-        }
-        findViewById<MaterialCardView>(R.id.catDownloads).setOnClickListener {
-            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (dl.exists()) loadDirectory(dl)
-        }
-        findViewById<MaterialCardView>(R.id.catCamera).setOnClickListener {
-            val cam = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM), "Camera")
-            if (cam.exists()) loadDirectory(cam)
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+            loadDirectory(currentDir)
         }
     }
 
     private fun loadDirectory(dir: File) {
+        if (!dir.exists() || !dir.isDirectory) return
         currentDir = dir
-        val rootPath = Environment.getExternalStorageDirectory().absolutePath
-        btnBack.visibility = if (dir.absolutePath == rootPath) View.GONE else View.VISIBLE
-        gridCategories.visibility = if (dir.absolutePath == rootPath && !isRecentMode) View.VISIBLE else View.GONE
-        tvTitle.text = if (dir.absolutePath == rootPath) "Storage" else dir.name
-        tvPath.text = dir.absolutePath.replace(rootPath, "Internal storage")
+        selectedFiles.clear()
+        tvPath.text = dir.absolutePath
+        tvStorageLabel.text = if (inVaultMode) "Private Vault" else "Internal storage"
 
-        val list = dir.listFiles()?.toList() ?: emptyList()
-        allCurrentFiles = list.filter { showHidden || !it.name.startsWith(".") }
+        val list = dir.listFiles()?.filter {
+            showHidden || inVaultMode || !it.name.startsWith(".")
+        } ?: emptyList()
+
+        allFiles = list
         applySortAndDisplay()
+        updateTitle()
     }
 
-    private fun loadCategoryFiles(extensions: List<String>, title: String, forceGrid: Boolean = false) {
-        isRecentMode = true
-        gridCategories.visibility = View.GONE
-        btnBack.visibility = View.VISIBLE
-        tvTitle.text = title
-        tvPath.text = "Scanning..."
-        if (forceGrid) isGridView = true
-
-        val found = mutableListOf<File>()
-        val root = Environment.getExternalStorageDirectory()
-        scanFiles(root, extensions, found, 0)
-        allCurrentFiles = found
-        tvPath.text = "${found.size} items"
-        applySortAndDisplay()
-    }
-
-    private fun loadRecentFiles() {
-        tvTitle.text = "Recent"
-        tvPath.text = "Latest files"
-        val found = mutableListOf<File>()
-        scanRecent(Environment.getExternalStorageDirectory(), found, 0)
-        allCurrentFiles = found.sortedByDescending { it.lastModified() }.take(80)
-        applySortAndDisplay()
-    }
-
-    private fun scanFiles(dir: File, exts: List<String>, out: MutableList<File>, depth: Int) {
-        if (depth > 4 || out.size > 300) return
-        val files = dir.listFiles() ?: return
-        for (f in files) {
-            if (!showHidden && f.name.startsWith(".")) continue
-            if (f.isDirectory) {
-                if (f.name != "Android") scanFiles(f, exts, out, depth + 1)
-            } else {
-                val ext = f.extension.lowercase(Locale.getDefault())
-                if (exts.contains(ext)) out.add(f)
-            }
+    private fun applySortAndDisplay() {
+        val sorted = when (sortMode) {
+            1 -> allFiles.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+            2 -> allFiles.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.length() })
+            3 -> allFiles.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { getFileTypeRank(it) }.thenBy { it.name.lowercase() })
+            else -> allFiles.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
         }
-    }
-
-    private fun scanRecent(dir: File, out: MutableList<File>, depth: Int) {
-        if (depth > 3 || out.size > 200) return
-        val files = dir.listFiles() ?: return
-        for (f in files) {
-            if (!showHidden && f.name.startsWith(".")) continue
-            if (f.isDirectory) {
-                if (f.name != "Android") scanRecent(f, out, depth + 1)
-            } else {
-                out.add(f)
-            }
-        }
+        displayedFiles = sorted
+        fileAdapter.notifyDataSetChanged()
+        tvEmpty.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+        rvFiles.visibility = if (displayedFiles.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun filterFiles(query: String) {
         displayedFiles = if (query.isBlank()) {
-            sortList(allCurrentFiles).toMutableList()
+            allFiles
         } else {
-            sortList(allCurrentFiles.filter { it.name.contains(query, ignoreCase = true) }).toMutableList()
+            allFiles.filter { it.name.contains(query, ignoreCase = true) }
         }
-        updateAdapter()
+        fileAdapter.notifyDataSetChanged()
+        tvEmpty.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+        rvFiles.visibility = if (displayedFiles.isEmpty()) View.GONE else View.VISIBLE
     }
 
-    private fun sortList(list: List<File>): List<File> {
-        val comparator = when (sortMode) {
-            1 -> compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() }
-            2 -> compareByDescending<File> { it.isDirectory }.thenByDescending { it.length() }
-            3 -> compareByDescending<File> { it.isDirectory }.thenBy { it.extension.lowercase() }
-            else -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() }
+    private fun getFileTypeRank(file: File): Int {
+        if (file.isDirectory) return 0
+        val ext = file.extension.lowercase()
+        return when {
+            ext in listOf("jpg", "jpeg", "png", "webp", "gif") -> 1
+            ext in listOf("mp4", "mkv", "avi", "mov", "3gp") -> 2
+            ext in listOf("mp3", "m4a", "wav", "flac", "ogg") -> 3
+            ext in listOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt") -> 4
+            ext in listOf("zip", "rar", "7z", "tar") -> 5
+            ext == "apk" -> 6
+            else -> 7
         }
-        return list.sortedWith(comparator)
     }
 
-    private fun applySortAndDisplay() {
-        displayedFiles = sortList(allCurrentFiles).toMutableList()
-        updateAdapter()
-    }
-
-    private fun updateAdapter() {
-        recyclerFiles.layoutManager = if (isGridView) GridLayoutManager(this, 4) else LinearLayoutManager(this)
-        recyclerFiles.adapter = FileAdapter(displayedFiles)
-    }
-
-    private fun showOptionsDialog() {
-        val options = arrayOf(
-            if (isGridView) "Switch to List View" else "Switch to Grid View",
-            if (showHidden) "Hide Hidden Files" else "Show Hidden Files",
-            "Sort by Name",
-            "Sort by Date",
-            "Sort by Size",
-            "Sort by Type"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("View & Sort")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> { isGridView = !isGridView; updateAdapter() }
-                    1 -> { showHidden = !showHidden; loadDirectory(currentDir) }
-                    2 -> { sortMode = 0; applySortAndDisplay() }
-                    3 -> { sortMode = 1; applySortAndDisplay() }
-                    4 -> { sortMode = 2; applySortAndDisplay() }
-                    5 -> { sortMode = 3; applySortAndDisplay() }
+    private fun showCategoryFiles(title: String, key: String) {
+        inVaultMode = false
+        val root = Environment.getExternalStorageDirectory()
+        val matched = mutableListOf<File>()
+        root.walkTopDown().maxDepth(4).onEnter { !it.name.startsWith(".") && it.name != "Android" }.forEach { f ->
+            if (f.isFile) {
+                val ext = f.extension.lowercase()
+                val ok = when (key) {
+                    "image" -> ext in listOf("jpg", "jpeg", "png", "webp", "gif")
+                    "video" -> ext in listOf("mp4", "mkv", "avi", "mov")
+                    "audio" -> ext in listOf("mp3", "m4a", "wav", "flac", "ogg")
+                    "doc" -> ext in listOf("pdf", "doc", "docx", "txt", "xls", "xlsx")
+                    "apk" -> ext == "apk"
+                    "archive" -> ext in listOf("zip", "rar", "7z")
+                    else -> false
                 }
-            }.show()
+                if (ok) matched.add(f)
+            }
+        }
+        allFiles = matched
+        tvPath.text = "Category: $title"
+        tvStorageLabel.text = title
+        applySortAndDisplay()
+    }
+
+    private fun toggleSelection(file: File) {
+        if (selectedFiles.contains(file)) selectedFiles.remove(file) else selectedFiles.add(file)
+        fileAdapter.notifyDataSetChanged()
+        updateTitle()
+    }
+
+    private fun updateTitle() {
+        tvTitle.text = if (selectedFiles.isEmpty()) {
+            if (inVaultMode) "Private Vault" else "Storage"
+        } else {
+            "${selectedFiles.size} selected"
+        }
+    }
+
+    private fun openOrExtractFile(file: File) {
+        val ext = file.extension.lowercase()
+        if (ext == "zip" || ext == "rar") {
+            AlertDialog.Builder(this)
+                .setTitle(file.name)
+                .setItems(arrayOf("Extract Here", "Open With...")) { _, which ->
+                    if (which == 0) extractArchive(file) else openFileExternally(file)
+                }.show()
+        } else {
+            openFileExternally(file)
+        }
+    }
+
+    private fun openFileExternally(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "No app found to open this file", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun extractArchive(file: File) {
+        val outDir = File(file.parentFile, file.nameWithoutExtension)
+        if (!outDir.exists()) outDir.mkdirs()
+
+        if (file.extension.equals("zip", true)) {
+            try {
+                val zipFile = ZipFile(file)
+                if (zipFile.isEncrypted) {
+                    val input = EditText(this).apply { hint = "Enter ZIP password" }
+                    AlertDialog.Builder(this)
+                        .setTitle("Password Required")
+                        .setView(input)
+                        .setPositiveButton("Extract") { _, _ ->
+                            try {
+                                zipFile.setPassword(input.text.toString().toCharArray())
+                                zipFile.extractAll(outDir.absolutePath)
+                                Toast.makeText(this, "Extracted!", Toast.LENGTH_SHORT).show()
+                                loadDirectory(currentDir)
+                            } catch (ex: Exception) {
+                                Toast.makeText(this, "Wrong password or error", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    zipFile.extractAll(outDir.absolutePath)
+                    Toast.makeText(this, "Extracted!", Toast.LENGTH_SHORT).show()
+                    loadDirectory(currentDir)
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "ZIP extract failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else if (file.extension.equals("rar", true)) {
+            try {
+                Junrar.extract(file, outDir)
+                Toast.makeText(this, "RAR extracted!", Toast.LENGTH_SHORT).show()
+                loadDirectory(currentDir)
+            } catch (e: Exception) {
+                Toast.makeText(this, "RAR extract failed: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun shareSelectedFiles() {
+        val targets = if (selectedFiles.isEmpty()) return else selectedFiles.filter { it.isFile }
+        if (targets.isEmpty()) {
+            Toast.makeText(this, "Select file(s) to send", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uris = ArrayList(targets.map {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", it)
+        })
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "*/*"
+                putExtra(Intent.EXTRA_STREAM, uris[0])
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        startActivity(Intent.createChooser(intent, "Send via"))
+    }
+
+    private fun prepareClipboard(move: Boolean) {
+        if (selectedFiles.isEmpty()) {
+            if (clipboardFiles.isNotEmpty()) pasteClipboardHere()
+            else Toast.makeText(this, "Select file(s) first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        clipboardFiles = selectedFiles.toList()
+        isMoveOperation = move
+        selectedFiles.clear()
+        fileAdapter.notifyDataSetChanged()
+        updateTitle()
+        Toast.makeText(this, if (move) "Ready to Move — go to folder & tap Move/More" else "Ready to Copy — go to folder & tap Copy/More", Toast.LENGTH_LONG).show()
+    }
+
+    private fun pasteClipboardHere() {
+        var count = 0
+        for (src in clipboardFiles) {
+            val dest = File(currentDir, src.name)
+            try {
+                if (isMoveOperation) {
+                    if (src.renameTo(dest)) count++
+                    else {
+                        src.copyRecursively(dest, overwrite = true)
+                        src.deleteRecursively()
+                        count++
+                    }
+                } else {
+                    src.copyRecursively(dest, overwrite = true)
+                    count++
+                }
+            } catch (_: Exception) {}
+        }
+        clipboardFiles = emptyList()
+        Toast.makeText(this, "$count item(s) done", Toast.LENGTH_SHORT).show()
+        loadDirectory(currentDir)
+    }
+
+    private fun confirmDeleteSelected() {
+        if (selectedFiles.isEmpty()) {
+            Toast.makeText(this, "Select item(s) to delete", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Delete ${selectedFiles.size} item(s)?")
+            .setMessage("This cannot be undone.")
+            .setPositiveButton("Delete") { _, _ ->
+                selectedFiles.forEach { it.deleteRecursively() }
+                selectedFiles.clear()
+                loadDirectory(currentDir)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showCreateFolderDialog() {
-        val input = EditText(this)
-        input.hint = "Folder name"
+        val input = EditText(this).apply { hint = "Folder name" }
         AlertDialog.Builder(this)
             .setTitle("New Folder")
             .setView(input)
             .setPositiveButton("Create") { _, _ ->
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
-                    val newDir = File(currentDir, name)
-                    if (newDir.mkdir()) loadDirectory(currentDir)
+                    val f = File(currentDir, name)
+                    if (f.mkdirs()) loadDirectory(currentDir)
                     else Toast.makeText(this, "Could not create folder", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -351,312 +561,310 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showFileActions(file: File) {
-        val actions = mutableListOf("Copy", "Cut / Move", "Rename", "Delete", "Share")
-        if (file.isDirectory) {
-            actions.add("Set Folder Color")
-            actions.add("ZIP Folder")
-        } else {
-            if (isImage(file)) actions.add("Edit Image (Rotate/Resize/Crop)")
-            if (file.extension.equals("zip", true)) actions.add("Unzip Here")
-            else actions.add("Compress to ZIP")
+    private fun openPrivateVault() {
+        val executor: Executor = ContextCompat.getMainExecutor(this)
+        val biometricPrompt = BiometricPrompt(this, executor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                if (!vaultDir.exists()) {
+                    vaultDir.mkdirs()
+                    File(vaultDir, ".nomedia").createNewFile()
+                }
+                inVaultMode = true
+                loadDirectory(vaultDir)
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                Toast.makeText(applicationContext, "Auth failed: $errString", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+        val promptInfo = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Private Vault")
+            .setSubtitle("Unlock with Fingerprint or Screen Lock")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+            .build()
+
+        biometricPrompt.authenticate(promptInfo)
+    }
+
+    private fun showSortMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add("Name")
+            menu.add("Date")
+            menu.add("Size")
+            menu.add("Type (Grouped)")
+            setOnMenuItemClickListener { item ->
+                sortMode = when (item.title.toString()) {
+                    "Date" -> 1
+                    "Size" -> 2
+                    "Type (Grouped)" -> 3
+                    else -> 0
+                }
+                prefs.edit().putInt("sort_mode", sortMode).apply()
+                applySortAndDisplay()
+                true
+            }
+            show()
         }
-        actions.add(if (file.name.startsWith(".")) "Unhide File" else "Hide File")
+    }
 
-        AlertDialog.Builder(this)
-            .setTitle(file.name)
-            .setItems(actions.toTypedArray()) { _, which ->
-                when (actions[which]) {
-                    "Copy" -> {
-                        clipboardFile = file
-                        isCutOperation = false
-                        tvPasteInfo.text = "Copy: ${file.name}"
-                        layoutPasteBar.visibility = View.VISIBLE
+    private fun showMoreActionMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            if (clipboardFiles.isNotEmpty()) menu.add("Paste Here (${clipboardFiles.size})")
+            if (selectedFiles.size == 1) {
+                menu.add("Rename")
+                menu.add("Properties")
+            }
+            if (selectedFiles.isNotEmpty()) menu.add("Move to Private Vault")
+            menu.add("Select All")
+            setOnMenuItemClickListener { item ->
+                when (item.title.toString()) {
+                    "Rename" -> showRenameDialog(selectedFiles.first())
+                    "Properties" -> showPropertiesDialog(selectedFiles.first())
+                    "Move to Private Vault" -> moveToVault()
+                    "Select All" -> {
+                        selectedFiles.addAll(displayedFiles)
+                        fileAdapter.notifyDataSetChanged()
+                        updateTitle()
                     }
-                    "Cut / Move" -> {
-                        clipboardFile = file
-                        isCutOperation = true
-                        tvPasteInfo.text = "Move: ${file.name}"
-                        layoutPasteBar.visibility = View.VISIBLE
-                    }
-                    "Rename" -> showRenameDialog(file)
-                    "Delete" -> {
-                        AlertDialog.Builder(this)
-                            .setTitle("Delete?")
-                            .setMessage("Delete ${file.name} permanently?")
-                            .setPositiveButton("Delete") { _, _ ->
-                                file.deleteRecursively()
-                                loadDirectory(currentDir)
-                            }
-                            .setNegativeButton("Cancel", null).show()
-                    }
-                    "Share" -> shareFile(file)
-                    "Set Folder Color" -> showFolderColorPicker(file)
-                    "Hide File" -> {
-                        val hidden = File(file.parentFile, ".${file.name}")
-                        if (file.renameTo(hidden)) loadDirectory(currentDir)
-                    }
-                    "Unhide File" -> {
-                        val visible = File(file.parentFile, file.name.removePrefix("."))
-                        if (file.renameTo(visible)) loadDirectory(currentDir)
-                    }
-                    "Edit Image (Rotate/Resize/Crop)" -> showImageEditorDialog(file)
-                    "ZIP Folder", "Compress to ZIP" -> {
-                        val zipFile = File(file.parentFile, "${file.nameWithoutExtension}.zip")
-                        zipFileOrFolder(file, zipFile)
-                        loadDirectory(currentDir)
-                    }
-                    "Unzip Here" -> {
-                        unzipFile(file, currentDir)
-                        loadDirectory(currentDir)
-                    }
+                    else -> if (item.title.startsWith("Paste")) pasteClipboardHere()
                 }
-            }.show()
+                true
+            }
+            show()
+        }
     }
 
-    private fun showFolderColorPicker(folder: File) {
-        val names = arrayOf("Yellow (Default)", "Blue", "Red", "Green", "Purple", "Orange", "Cyan", "Pink")
-        val colors = arrayOf("#FACC15", "#3B82F6", "#EF4444", "#22C55E", "#A855F7", "#F97316", "#06B6D4", "#EC4899")
-        AlertDialog.Builder(this)
-            .setTitle("Choose Folder Color")
-            .setItems(names) { _, which ->
-                prefs.edit().putString(folder.absolutePath, colors[which]).apply()
-                recyclerFiles.adapter?.notifyDataSetChanged()
-            }.show()
-    }
-
-    private fun showImageEditorDialog(file: File) {
-        val options = arrayOf("Rotate 90° Right", "Resize to 50% (Chhota)", "Square Center Crop")
-        AlertDialog.Builder(this)
-            .setTitle("Edit Image")
-            .setItems(options) { _, which ->
-                try {
-                    val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@setItems
-                    val result: Bitmap = when (which) {
-                        0 -> {
-                            val m = Matrix().apply { postRotate(90f) }
-                            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-                        }
-                        1 -> Bitmap.createScaledBitmap(bmp, bmp.width / 2, bmp.height / 2, true)
-                        else -> {
-                            val size = minOf(bmp.width, bmp.height)
-                            val x = (bmp.width - size) / 2
-                            val y = (bmp.height - size) / 2
-                            Bitmap.createBitmap(bmp, x, y, size, size)
-                        }
-                    }
-                    val outFile = File(file.parentFile, "edited_${file.name}")
-                    FileOutputStream(outFile).use { fos ->
-                        result.compress(Bitmap.CompressFormat.JPEG, 92, fos)
-                    }
-                    Toast.makeText(this, "Saved: ${outFile.name}", Toast.LENGTH_SHORT).show()
-                    loadDirectory(currentDir)
-                } catch (e: Exception) {
-                    Toast.makeText(this, "Edit failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
-            }.show()
-    }
-
-    private fun showVideoPreview(file: File) {
-        val videoView = VideoView(this)
-        videoView.setVideoURI(Uri.fromFile(file))
-        val mc = MediaController(this)
-        mc.setAnchorView(videoView)
-        videoView.setMediaController(mc)
-        videoView.start()
-        AlertDialog.Builder(this)
-            .setTitle(file.name)
-            .setView(videoView)
-            .setPositiveButton("Close") { d, _ -> videoView.stopPlayback(); d.dismiss() }
-            .setNeutralButton("Open External") { _, _ -> openFileExternal(file) }
-            .show()
+    private fun moveToVault() {
+        if (!vaultDir.exists()) {
+            vaultDir.mkdirs()
+            File(vaultDir, ".nomedia").createNewFile()
+        }
+        selectedFiles.forEach { src ->
+            val dest = File(vaultDir, src.name)
+            if (!src.renameTo(dest)) {
+                src.copyRecursively(dest, overwrite = true)
+                src.deleteRecursively()
+            }
+        }
+        selectedFiles.clear()
+        Toast.makeText(this, "Moved to Private Vault", Toast.LENGTH_SHORT).show()
+        loadDirectory(currentDir)
     }
 
     private fun showRenameDialog(file: File) {
-        val input = EditText(this)
-        input.setText(file.name)
+        val input = EditText(this).apply { setText(file.name) }
         AlertDialog.Builder(this)
             .setTitle("Rename")
             .setView(input)
-            .setPositiveButton("Save") { _, _ ->
+            .setPositiveButton("Rename") { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
                     file.renameTo(File(file.parentFile, newName))
                     loadDirectory(currentDir)
                 }
             }
-            .setNegativeButton("Cancel", null).show()
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
-    private fun openFileExternal(file: File) {
-        try {
-            val uri = Uri.fromFile(file)
-            val ext = file.extension.lowercase(Locale.getDefault())
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(intent)
-        } catch (e: Exception) {
-            Toast.makeText(this, "No app found to open this file", Toast.LENGTH_SHORT).show()
-        }
+    private fun showPropertiesDialog(file: File) {
+        val sizeStr = formatSize(file.length())
+        val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setMessage("Path: ${file.absolutePath}\nSize: $sizeStr\nModified: $dateStr")
+            .setPositiveButton("OK", null)
+            .show()
     }
 
-    private fun shareFile(file: File) {
-        try {
-            val uri = Uri.fromFile(file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "*/*"
-                putExtra(Intent.EXTRA_STREAM, uri)
-            }
-            startActivity(Intent.createChooser(intent, "Share"))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Share failed", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun copyRecursive(src: File, dest: File) {
-        if (src.isDirectory) {
-            dest.mkdirs()
-            src.listFiles()?.forEach { child ->
-                copyRecursive(child, File(dest, child.name))
-            }
-        } else {
-            src.inputStream().use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output)
+    private fun showMainMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add("Theme (Light / Dark / System)")
+            menu.add("Icon Size (Small / Medium / Large)")
+            menu.add("Icon Pack")
+            menu.add(if (showHidden) "Hide Hidden Files" else "Show Hidden Files")
+            menu.add("Private Vault")
+            setOnMenuItemClickListener { item ->
+                when (item.title.toString()) {
+                    "Theme (Light / Dark / System)" -> showThemeDialog()
+                    "Icon Size (Small / Medium / Large)" -> showIconSizeDialog()
+                    "Icon Pack" -> showIconPackDialog()
+                    "Private Vault" -> openPrivateVault()
+                    else -> {
+                        showHidden = !showHidden
+                        prefs.edit().putBoolean("show_hidden", showHidden).apply()
+                        loadDirectory(currentDir)
+                    }
                 }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun showThemeDialog() {
+        val options = arrayOf("System Default", "Light Mode", "Dark Mode (AMOLED)")
+        val current = prefs.getInt("theme_mode", 0)
+        AlertDialog.Builder(this)
+            .setTitle("Choose Theme")
+            .setSingleChoiceItems(options, current) { dialog, which ->
+                prefs.edit().putInt("theme_mode", which).apply()
+                applySavedTheme()
+                dialog.dismiss()
+            }.show()
+    }
+
+    private fun showIconSizeDialog() {
+        val options = arrayOf("Small", "Medium", "Large")
+        val values = intArrayOf(34, 44, 56)
+        val current = values.indexOf(iconSizeDp).coerceAtLeast(1)
+        AlertDialog.Builder(this)
+            .setTitle("Icon Size")
+            .setSingleChoiceItems(options, current) { dialog, which ->
+                iconSizeDp = values[which]
+                prefs.edit().putInt("icon_size_dp", iconSizeDp).apply()
+                fileAdapter.notifyDataSetChanged()
+                dialog.dismiss()
+            }.show()
+    }
+
+    private fun showIconPackDialog() {
+        val packs = mutableListOf("Default (3D Golden)", "Minimal / Classic")
+        val packKeys = mutableListOf("default", "minimal")
+
+        // Detect installed third-party Icon Packs (ADW/Nova intents, offline)
+        val pm = packageManager
+        val intent = Intent("org.adw.launcher.THEMES")
+        val resolveInfos = pm.queryIntentActivities(intent, 0)
+        for (info in resolveInfos) {
+            val label = info.loadLabel(pm).toString()
+            val pkg = info.activityInfo.packageName
+            if (!packKeys.contains(pkg)) {
+                packs.add("$label (Installed)")
+                packKeys.add(pkg)
             }
         }
-    }
 
-    private fun zipFileOrFolder(src: File, zipOutFile: File) {
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipOutFile))).use { zos ->
-            zipHelper(src, src.name, zos)
-        }
-        Toast.makeText(this, "ZIP created: ${zipOutFile.name}", Toast.LENGTH_SHORT).show()
+        val currentIdx = packKeys.indexOf(activeIconPack).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Icon Pack")
+            .setSingleChoiceItems(packs.toTypedArray(), currentIdx) { dialog, which ->
+                activeIconPack = packKeys[which]
+                prefs.edit().putString("icon_pack", activeIconPack).apply()
+                fileAdapter.notifyDataSetChanged()
+                Toast.makeText(this, "Applied: ${packs[which]}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }.show()
     }
-
-    private fun zipHelper(file: File, entryName: String, zos: ZipOutputStream) {
-        if (file.isDirectory) {
-            file.listFiles()?.forEach { child ->
-                zipHelper(child, "$entryName/${child.name}", zos)
-            }
-        } else {
-            zos.putNextEntry(ZipEntry(entryName))
-            FileInputStream(file).use { it.copyTo(zos) }
-            zos.closeEntry()
-        }
-    }
-
-    private fun unzipFile(zipFile: File, targetDir: File) {
-        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                val outFile = File(targetDir, entry.name)
-                if (entry.isDirectory) outFile.mkdirs()
-                else {
-                    outFile.parentFile?.mkdirs()
-                    FileOutputStream(outFile).use { zis.copyTo(it) }
-                }
-                entry = zis.nextEntry
-            }
-        }
-        Toast.makeText(this, "Unzipped!", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun isImage(f: File) = listOf("jpg", "jpeg", "png", "webp", "gif").contains(f.extension.lowercase())
-    private fun isVideo(f: File) = listOf("mp4", "mkv", "avi", "mov", "3gp").contains(f.extension.lowercase())
 
     private fun formatSize(bytes: Long): String {
-        if (bytes < 1024) return "$bytes B"
-        val kb = bytes / 1024.0
-        if (kb < 1024) return String.format("%.1f KB", kb)
-        val mb = kb / 1024.0
-        if (mb < 1024) return String.format("%.1f MB", mb)
-        return String.format("%.2f GB", mb / 1024.0)
+        return when {
+            bytes < 1024 -> "$bytes B"
+            bytes < 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f KB", bytes / 1024.0)
+            bytes < 1024 * 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+            else -> String.format(Locale.getDefault(), "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        }
     }
 
-    inner class FileAdapter(private val items: List<File>) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    data class CategoryItem(val title: String, val iconRes: Int, val key: String)
 
-        override fun getItemViewType(position: Int) = if (isGridView) 1 else 0
+    inner class CategoryAdapter(
+        private val items: List<CategoryItem>,
+        private val onClick: (CategoryItem) -> Unit
+    ) : RecyclerView.Adapter<CategoryAdapter.VH>() {
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-            val inflater = LayoutInflater.from(parent.context)
-            return if (viewType == 1) {
-                GridVH(inflater.inflate(R.layout.item_grid_image, parent, false))
-            } else {
-                ListVH(inflater.inflate(R.layout.item_file, parent, false))
-            }
+        inner class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val icon: ImageView = v.findViewById(R.id.ivGridIcon)
+            val name: TextView = v.findViewById(R.id.tvGridName)
+            val count: TextView = v.findViewById(R.id.tvGridCount)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_grid_image, parent, false)
+            return VH(v)
         }
 
         override fun getItemCount() = items.size
 
-        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-            val file = items[position]
-            if (holder is GridVH) {
-                if (isImage(file) || isVideo(file)) {
-                    Glide.with(this@MainActivity).load(file).centerCrop().into(holder.ivThumb)
-                } else {
-                    holder.ivThumb.setImageResource(
-                        if (file.isDirectory) android.R.drawable.ic_menu_agenda else android.R.drawable.ic_menu_info_details
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val item = items[position]
+            holder.icon.setImageResource(item.iconRes)
+            holder.name.text = item.title
+            holder.count.visibility = View.GONE
+            holder.itemView.setOnClickListener { onClick(item) }
+        }
+    }
+
+    inner class FileAdapter(
+        private val onItemClick: (File) -> Unit,
+        private val onItemLongClick: (File) -> Unit
+    ) : RecyclerView.Adapter<FileAdapter.VH>() {
+
+        inner class VH(v: View) : RecyclerView.ViewHolder(v) {
+            val cbSelect: CheckBox = v.findViewById(R.id.cbSelect)
+            val ivIcon: ImageView = v.findViewById(R.id.ivIcon)
+            val tvName: TextView = v.findViewById(R.id.tvName)
+            val tvInfo: TextView = v.findViewById(R.id.tvInfo)
+            val ivArrow: ImageView = v.findViewById(R.id.ivArrow)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_file, parent, false)
+            return VH(v)
+        }
+
+        override fun getItemCount() = displayedFiles.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val file = displayedFiles[position]
+            holder.tvName.text = file.name
+
+            val sizePx = (iconSizeDp * resources.displayMetrics.density).toInt()
+            holder.ivIcon.layoutParams.width = sizePx
+            holder.ivIcon.layoutParams.height = sizePx
+            holder.ivIcon.requestLayout()
+
+            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(file.lastModified()))
+            if (file.isDirectory) {
+                val count = file.listFiles()?.size ?: 0
+                holder.tvInfo.text = "$count items • $dateStr"
+                holder.ivArrow.visibility = View.VISIBLE
+                holder.ivIcon.setImageResource(android.R.drawable.ic_menu_myplaces)
+                holder.ivIcon.setColorFilter(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (activeIconPack == "minimal") R.color.icon_tint else R.color.accent_gold
                     )
-                    if (file.isDirectory) {
-                        val c = prefs.getString(file.absolutePath, "#FACC15") ?: "#FACC15"
-                        holder.ivThumb.setColorFilter(Color.parseColor(c))
-                    } else {
-                        holder.ivThumb.clearColorFilter()
-                    }
-                }
-                holder.itemView.setOnClickListener { onItemClick(file) }
-                holder.itemView.setOnLongClickListener { showFileActions(file); true }
-            } else if (holder is ListVH) {
-                holder.tvName.text = file.name
-                val dateStr = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(file.lastModified()))
-                holder.tvInfo.text = if (file.isDirectory) {
-                    "${file.list()?.size ?: 0} items • $dateStr"
-                } else {
-                    "${formatSize(file.length())} • $dateStr"
-                }
+                )
+            } else {
+                holder.tvInfo.text = "${formatSize(file.length())} • $dateStr"
+                holder.ivArrow.visibility = View.GONE
+                holder.ivIcon.clearColorFilter()
 
-                if (file.isDirectory) {
+                val ext = file.extension.lowercase()
+                if (ext in listOf("jpg", "jpeg", "png", "webp")) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (bmp != null) holder.ivIcon.setImageBitmap(bmp)
+                    else holder.ivIcon.setImageResource(android.R.drawable.ic_menu_gallery)
+                } else {
                     holder.ivIcon.setImageResource(android.R.drawable.ic_menu_agenda)
-                    val c = prefs.getString(file.absolutePath, "#FACC15") ?: "#FACC15"
-                    holder.ivIcon.setColorFilter(Color.parseColor(c))
-                    holder.ivIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                } else if (isImage(file) || isVideo(file)) {
-                    holder.ivIcon.clearColorFilter()
-                    holder.ivIcon.scaleType = ImageView.ScaleType.CENTER_CROP
-                    holder.ivIcon.setPadding(0, 0, 0, 0)
-                    Glide.with(this@MainActivity).load(file).centerCrop().into(holder.ivIcon)
-                } else {
-                    holder.ivIcon.clearColorFilter()
-                    holder.ivIcon.setImageResource(android.R.drawable.ic_menu_save)
-                    holder.ivIcon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    holder.ivIcon.setColorFilter(ContextCompat.getColor(this@MainActivity, R.color.icon_tint))
                 }
+            }
 
-                holder.itemView.setOnClickListener { onItemClick(file) }
-                holder.itemView.setOnLongClickListener { showFileActions(file); true }
-                holder.btnMore.setOnClickListener { showFileActions(file) }
+            val isSelected = selectedFiles.contains(file)
+            holder.cbSelect.visibility = if (selectedFiles.isNotEmpty()) View.VISIBLE else View.GONE
+            holder.cbSelect.isChecked = isSelected
+
+            holder.itemView.setOnClickListener { onItemClick(file) }
+            holder.itemView.setOnLongClickListener {
+                onItemLongClick(file)
+                true
             }
         }
-
-        private fun onItemClick(file: File) {
-            if (file.isDirectory) loadDirectory(file)
-            else if (isVideo(file)) showVideoPreview(file)
-            else openFileExternal(file)
-        }
-    }
-
-    class ListVH(v: View) : RecyclerView.ViewHolder(v) {
-        val ivIcon: ImageView = v.findViewById(R.id.ivIcon)
-        val tvName: TextView = v.findViewById(R.id.tvName)
-        val tvInfo: TextView = v.findViewById(R.id.tvInfo)
-        val btnMore: ImageButton = v.findViewById(R.id.btnMore)
-    }
-
-    class GridVH(v: View) : RecyclerView.ViewHolder(v) {
-        val ivThumb: ImageView = v.findViewById(R.id.ivThumb)
     }
 }
