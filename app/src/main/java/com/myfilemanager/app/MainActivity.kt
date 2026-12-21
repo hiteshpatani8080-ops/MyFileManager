@@ -38,6 +38,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -92,6 +95,10 @@ class MainActivity : AppCompatActivity() {
     private var isDarkMode: Boolean
         get() = prefs.getBoolean("is_dark_mode", true)
         set(v) = prefs.edit().putBoolean("is_dark_mode", v).apply()
+
+    private var useFingerprintForVault: Boolean
+        get() = prefs.getBoolean("vault_fingerprint", true)
+        set(v) = prefs.edit().putBoolean("vault_fingerprint", v).apply()
 
     private val vaultDir: File by lazy { File(filesDir, "private_vault").apply { mkdirs() } }
     private var vaultPin: String?
@@ -313,12 +320,12 @@ class MainActivity : AppCompatActivity() {
             useDefaultMargins = false
         }
         listOf(
-            Triple("Docs", "📄", "#F5A623"),
-            Triple("Images", "🖼️", "#FF6B6B"),
-            Triple("Videos", "🎬", "#7C5CFF"),
-            Triple("Music", "🎵", "#2ECC71")
-        ).forEach { (name, emoji, tint) ->
-            defaultGrid.addView(createCategoryTile(name, emoji, tint))
+            "Docs" to R.drawable.ic_cat_docs,
+            "Images" to R.drawable.ic_cat_images,
+            "Videos" to R.drawable.ic_cat_videos,
+            "Music" to R.drawable.ic_cat_music
+        ).forEach { (name, iconRes) ->
+            defaultGrid.addView(createCategoryTile(name, iconRes))
         }
         typeSection.addView(defaultGrid)
 
@@ -327,16 +334,16 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         listOf(
-            Triple("Archives", "🗜️", "#3B82F6"),
-            Triple("APKs", "🤖", "#22C55E"),
-            Triple("Transfers & downloads", "⬇️", "#0EA5E9"),
-            Triple("Favourites", "❤️", "#EF4444"),
-            Triple("Screenshots", "✂️", "#38BDF8"),
-            Triple("Camera", "📷", "#6366F1"),
-            Triple("Recorder", "🎙️", "#F43F5E"),
-            Triple("Private Vault", "🔒", "#EAB308")
-        ).forEach { (name, emoji, tint) ->
-            extraCategoryGrid.addView(createCategoryTile(name, emoji, tint))
+            "Archives" to R.drawable.ic_cat_archives,
+            "APKs" to R.drawable.ic_cat_apks,
+            "Transfers & downloads" to R.drawable.ic_cat_downloads,
+            "Favourites" to R.drawable.ic_cat_favourites,
+            "Screenshots" to R.drawable.ic_cat_screenshots,
+            "Camera" to R.drawable.ic_cat_camera,
+            "Recorder" to R.drawable.ic_cat_recorder,
+            "Private Vault" to R.drawable.ic_cat_vault
+        ).forEach { (name, iconRes) ->
+            extraCategoryGrid.addView(createCategoryTile(name, iconRes))
         }
         typeSection.addView(extraCategoryGrid)
 
@@ -433,7 +440,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun createCategoryTile(title: String, emoji: String, accentHex: String): View {
+    private fun createCategoryTile(title: String, iconRes: Int): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -451,14 +458,9 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener { openCategory(title) }
         }
-        val iconBadge = TextView(this).apply {
-            text = emoji
-            textSize = 20f
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(accentHex))
-                cornerRadius = dp(10).toFloat()
-            }
+        val iconView = ImageView(this).apply {
+            setImageResource(iconRes)
+            scaleType = ImageView.ScaleType.FIT_CENTER
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
                 rightMargin = dp(10)
             }
@@ -470,7 +472,7 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
             maxLines = 2
         }
-        card.addView(iconBadge)
+        card.addView(iconView)
         card.addView(label)
         return card
     }
@@ -547,7 +549,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openCategory(cat: String) {
         if (cat == "Private Vault") {
-            openVaultWithCustomPin()
+            openVault()
             return
         }
         if (cat == "Favourites") {
@@ -690,7 +692,7 @@ class MainActivity : AppCompatActivity() {
             when (item.title.toString()) {
                 "New Folder" -> showCreateFolderDialog()
                 "Icon Pack" -> showIconPackDialog()
-                "Private Vault" -> openVaultWithCustomPin()
+                "Private Vault" -> openVault()
             }
             true
         }
@@ -737,6 +739,13 @@ class MainActivity : AppCompatActivity() {
             isGridView = !isGridView
             updateRecyclerLayoutManager()
             fileAdapter.notifyDataSetChanged()
+            sheet.dismiss()
+        })
+
+        container.addView(sheetSectionTitle("Private Vault Security"))
+        container.addView(sheetOptionRow("Fingerprint Unlock: ${if (useFingerprintForVault) "ON" else "OFF"}", useFingerprintForVault) {
+            useFingerprintForVault = !useFingerprintForVault
+            Toast.makeText(this, "Fingerprint Unlock ${if (useFingerprintForVault) "Enabled" else "Disabled"}", Toast.LENGTH_SHORT).show()
             sheet.dismiss()
         })
 
@@ -903,6 +912,47 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
             .show()
+    }
+
+    private fun openVault() {
+        if (vaultPin == null) {
+            openVaultWithCustomPin()
+            return
+        }
+        val biometricManager = BiometricManager.from(this)
+        val canUseBio = useFingerprintForVault &&
+            biometricManager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+
+        if (canUseBio) {
+            val executor = ContextCompat.getMainExecutor(this)
+            val prompt = BiometricPrompt(
+                this,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        loadDirectory(vaultDir)
+                        tvTitle.text = "Private Vault"
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        if (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON) {
+                            openVaultWithCustomPin()
+                        }
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock Private Vault")
+                .setSubtitle("Use your fingerprint to access hidden files")
+                .setNegativeButtonText("Use PIN")
+                .build()
+            prompt.authenticate(info)
+        } else {
+            openVaultWithCustomPin()
+        }
     }
 
     private fun openVaultWithCustomPin() {
