@@ -1,29 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:background="#000000">
+    android:background="@color/bg_main"
+    android:orientation="vertical">
 
     <!-- Top Bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="58dp"
-        android:orientation="horizontal"
+        android:layout_height="60dp"
         android:gravity="center_vertical"
-        android:paddingHorizontal="12dp"
-        android:background="#000000">
-
-        <ImageButton
-            android:id="@+id/btnBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_menu_revert"
-            app:tint="#FFFFFF"
-            android:visibility="gone"
-            android:contentDescription="Back" />
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp">
 
         <TextView
             android:id="@+id/tvTitle"
@@ -31,318 +21,298 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="Storage"
-            android:textColor="#FFFFFF"
+            android:textColor="@color/text_primary"
             android:textSize="22sp"
-            android:textStyle="bold"
-            android:layout_marginStart="6dp" />
+            android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/btnSearch"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Search"
             android:src="@android:drawable/ic_menu_search"
-            app:tint="#FFFFFF"
-            android:contentDescription="Search" />
+            app:tint="@color/icon_tint" />
 
         <ImageButton
-            android:id="@+id/btnNewFolder"
+            android:id="@+id/btnSort"
             android:layout_width="40dp"
             android:layout_height="40dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_input_add"
-            app:tint="#FFFFFF"
-            android:contentDescription="New Folder" />
-
-        <ImageButton
-            android:id="@+id/btnOptions"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Sort"
             android:src="@android:drawable/ic_menu_sort_by_size"
-            app:tint="#FFFFFF"
-            android:contentDescription="Sort &amp; Settings" />
+            app:tint="@color/icon_tint" />
+
+        <ImageButton
+            android:id="@+id/btnViewToggle"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Icon Size / View"
+            android:src="@android:drawable/ic_menu_agenda"
+            app:tint="@color/icon_tint" />
+
+        <ImageButton
+            android:id="@+id/btnMenu"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Menu"
+            android:src="@android:drawable/ic_menu_more"
+            app:tint="@color/icon_tint" />
     </LinearLayout>
 
-    <!-- Collapsible Search Bar -->
+    <!-- Search Bar (Hidden by default) -->
     <EditText
         android:id="@+id/etSearch"
         android:layout_width="match_parent"
         android:layout_height="44dp"
-        android:layout_marginHorizontal="14dp"
+        android:layout_marginHorizontal="16dp"
         android:layout_marginBottom="8dp"
-        android:background="#1A1A1A"
+        android:background="@color/bg_card"
         android:hint="Search files..."
-        android:textColor="#FFFFFF"
-        android:textColorHint="#777777"
+        android:imeOptions="actionSearch"
+        android:inputType="text"
         android:paddingHorizontal="14dp"
         android:singleLine="true"
+        android:textColor="@color/text_primary"
+        android:textColorHint="@color/text_secondary"
         android:visibility="gone" />
 
-    <!-- Paste Banner (shown when copying/moving) -->
-    <LinearLayout
-        android:id="@+id/layoutPasteBar"
+    <!-- Path / Breadcrumb -->
+    <TextView
+        android:id="@+id/tvPath"
         android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
+        android:layout_height="wrap_content"
+        android:ellipsize="start"
         android:paddingHorizontal="16dp"
-        android:background="#1E2A3A"
-        android:visibility="gone">
+        android:paddingBottom="6dp"
+        android:singleLine="true"
+        android:text="/storage/emulated/0"
+        android:textColor="@color/text_secondary"
+        android:textSize="12sp" />
+
+    <!-- Type / Group Header -->
+    <LinearLayout
+        android:id="@+id/typeHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="6dp">
 
         <TextView
-            android:id="@+id/tvPasteInfo"
+            android:id="@+id/btnGroupByType"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="1 item selected"
-            android:textColor="#FFFFFF"
+            android:text="Type"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnToggleMore"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="4dp"
+            android:text="More ▲"
+            android:textColor="@color/text_secondary"
             android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/btnCancelPaste"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Cancel"
-            android:textColor="#AAAAAA"
-            android:paddingHorizontal="12dp" />
-
-        <TextView
-            android:id="@+id/btnPasteHere"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Paste Here"
-            android:textColor="#4F8EF7"
-            android:textStyle="bold"
-            android:paddingHorizontal="8dp" />
     </LinearLayout>
 
-    <!-- Main Content -->
-    <androidx.core.widget.NestedScrollView
+    <!-- Category Quick Grid (RecyclerView) -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvCategories"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:paddingHorizontal="12dp"
+        android:paddingBottom="8dp" />
+
+    <!-- Internal Storage Header + New Folder Button -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="6dp">
+
+        <TextView
+            android:id="@+id/tvStorageLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Internal storage"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnNewFolder"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="New Folder"
+            android:src="@android:drawable/ic_input_add"
+            app:tint="@color/accent_gold" />
+    </LinearLayout>
+
+    <!-- Main Files & Folders List -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvFiles"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:fillViewport="true">
+        android:clipToPadding="false"
+        android:paddingHorizontal="12dp"
+        android:paddingBottom="8dp" />
+
+    <!-- Empty State -->
+    <TextView
+        android:id="@+id/tvEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:text="No files found"
+        android:textColor="@color/text_secondary"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <!-- Bottom Action Bar (Send | Copy | Move | Delete | More) -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/divider_color" />
+
+    <LinearLayout
+        android:id="@+id/bottomActionBar"
+        android:layout_width="match_parent"
+        android:layout_height="62dp"
+        android:background="@color/bg_bottom_bar"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp">
 
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingHorizontal="12dp"
-            android:paddingBottom="16dp">
+            android:id="@+id/btnActionSend"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:orientation="vertical">
 
-            <!-- Rounded 2-Column Categories Grid -->
-            <GridLayout
-                android:id="@+id/gridCategories"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:columnCount="2"
-                android:alignmentMode="alignMargins"
-                android:useDefaultMargins="true"
-                android:layout_marginBottom="10dp">
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@android:drawable/ic_menu_share"
+                app:tint="@color/icon_tint" />
 
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catDocs"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Docs"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catImages"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Images"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catVideos"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Videos"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catMusic"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Music"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catArchives"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Archives (ZIP)"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catApks"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="APKs"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catDownloads"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Downloads"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-                <com.google.android.material.card.MaterialCardView
-                    android:id="@+id/catCamera"
-                    android:layout_width="0dp"
-                    android:layout_height="56dp"
-                    android:layout_columnWeight="1"
-                    app:cardBackgroundColor="#141414"
-                    app:cardCornerRadius="14dp"
-                    app:cardElevation="0dp">
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:gravity="center_vertical"
-                        android:paddingHorizontal="16dp"
-                        android:text="Camera"
-                        android:textColor="#FFFFFF"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-                </com.google.android.material.card.MaterialCardView>
-
-            </GridLayout>
-
-            <!-- Path / Info Row -->
             <TextView
-                android:id="@+id/tvPath"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Internal storage"
-                android:textColor="#888888"
-                android:textSize="13sp"
-                android:paddingHorizontal="6dp"
-                android:paddingVertical="8dp" />
-
-            <!-- Files / Thumbnails List -->
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/recyclerFiles"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:nestedScrollingEnabled="false" />
-
+                android:text="Send"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
         </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
 
-    <!-- Bottom Navigation -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:orientation="horizontal"
-        android:background="#0A0A0A">
-
-        <TextView
-            android:id="@+id/tabRecent"
+        <LinearLayout
+            android:id="@+id/btnActionCopy"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
             android:gravity="center"
-            android:text="Recent"
-            android:textColor="#888888"
-            android:textSize="14sp" />
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/tabStorage"
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@android:drawable/ic_menu_save"
+                app:tint="@color/icon_tint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Copy"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnActionMove"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
             android:gravity="center"
-            android:text="Storage"
-            android:textColor="#4F8EF7"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@android:drawable/ic_menu_send"
+                app:tint="@color/icon_tint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Move"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnActionDelete"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@android:drawable/ic_menu_delete"
+                app:tint="@color/danger_red" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Delete"
+                android:textColor="@color/danger_red"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/btnActionMore"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:src="@android:drawable/ic_menu_more"
+                app:tint="@color/icon_tint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="More"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 
 </LinearLayout>
