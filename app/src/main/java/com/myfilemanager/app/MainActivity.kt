@@ -79,14 +79,14 @@ class MainActivity : AppCompatActivity() {
     private var clipboardFiles: List<File> = emptyList()
     private var isMoveOperation = false
 
-    private var sortMode = 0 // 0: Name, 1: Date, 2: Size, 3: Type
+    private var sortMode = 0
     private var showHidden = false
     private var isCategoryExpanded = true
     private var isGridView = false
     private var inVaultMode = false
 
-    private var iconSizeDp = 44 // 34: Small, 44: Medium, 56: Large
-    private var activeIconPack = "default" // default, minimal, or package name
+    private var iconSizeDp = 44
+    private var activeIconPack = "default"
 
     private lateinit var fileAdapter: FileAdapter
     private lateinit var categoryAdapter: CategoryAdapter
@@ -596,7 +596,7 @@ class MainActivity : AppCompatActivity() {
             menu.add("Size")
             menu.add("Type (Grouped)")
             setOnMenuItemClickListener { item ->
-                sortMode = when (item.title.toString()) {
+                sortMode = when (item.title?.toString()) {
                     "Date" -> 1
                     "Size" -> 2
                     "Type (Grouped)" -> 3
@@ -675,7 +675,7 @@ class MainActivity : AppCompatActivity() {
         val dateStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
         AlertDialog.Builder(this)
             .setTitle(file.name)
-            .setMessage("Path: ${file.absolutePath}\nSize: $sizeStr\nModified:$dateStr")
+            .setMessage("Path: ${file.absolutePath}\nSize: $sizeStr\nModified: $dateStr")
             .setPositiveButton("OK", null)
             .show()
     }
@@ -821,4 +821,49 @@ class MainActivity : AppCompatActivity() {
             val file = displayedFiles[position]
             holder.tvName.text = file.name
 
-            val sizePx = (iconSizeDp * resources.displayMetrics.density
+            val sizePx = (iconSizeDp * resources.displayMetrics.density).toInt()
+            holder.ivIcon.layoutParams.width = sizePx
+            holder.ivIcon.layoutParams.height = sizePx
+            holder.ivIcon.requestLayout()
+
+            val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(file.lastModified()))
+            if (file.isDirectory) {
+                val count = file.listFiles()?.size ?: 0
+                holder.tvInfo.text = "$count items • $dateStr"
+                holder.ivArrow.visibility = View.VISIBLE
+                holder.ivIcon.setImageResource(android.R.drawable.ic_menu_myplaces)
+                holder.ivIcon.setColorFilter(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (activeIconPack == "minimal") R.color.icon_tint else R.color.accent_gold
+                    )
+                )
+            } else {
+                holder.tvInfo.text = "${formatSize(file.length())} • $dateStr"
+                holder.ivArrow.visibility = View.GONE
+                holder.ivIcon.clearColorFilter()
+
+                val ext = file.extension.lowercase()
+                if (ext in listOf("jpg", "jpeg", "png", "webp")) {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                    if (bmp != null) holder.ivIcon.setImageBitmap(bmp)
+                    else holder.ivIcon.setImageResource(android.R.drawable.ic_menu_gallery)
+                } else {
+                    holder.ivIcon.setImageResource(android.R.drawable.ic_menu_agenda)
+                    holder.ivIcon.setColorFilter(ContextCompat.getColor(this@MainActivity, R.color.icon_tint))
+                }
+            }
+
+            val isSelected = selectedFiles.contains(file)
+            holder.cbSelect.visibility = if (selectedFiles.isNotEmpty()) View.VISIBLE else View.GONE
+            holder.cbSelect.isChecked = isSelected
+
+            holder.itemView.setOnClickListener { onItemClick(file) }
+            holder.itemView.setOnLongClickListener {
+                onItemLongClick(file)
+                true
+            }
+        }
+    }
+}
