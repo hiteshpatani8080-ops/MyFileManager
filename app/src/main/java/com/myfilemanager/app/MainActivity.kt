@@ -5,9 +5,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.Typeface
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.ThumbnailUtils
 import android.net.Uri
@@ -195,6 +197,19 @@ class MainActivity : AppCompatActivity() {
     private fun textPrimary() = if (isDarkMode) Color.parseColor("#FFFFFF") else Color.parseColor("#111111")
     private fun textSecondary() = if (isDarkMode) Color.parseColor("#9E9E9E") else Color.parseColor("#666666")
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun getExtBadgeColor(ext: String): Int {
+        return when (ext.lowercase(Locale.ROOT)) {
+            "mp4", "mkv", "avi", "mov", "3gp", "webm" -> Color.parseColor("#00ACC1")
+            "gif" -> Color.parseColor("#AB47BC")
+            "jpg", "jpeg", "png", "webp", "bmp" -> Color.parseColor("#43A047")
+            "mp3", "wav", "m4a", "flac", "ogg", "aac" -> Color.parseColor("#EC407A")
+            "pdf" -> Color.parseColor("#E53935")
+            "zip", "rar", "7z", "tar", "gz" -> Color.parseColor("#FB8C00")
+            "apk" -> Color.parseColor("#7CB342")
+            else -> Color.parseColor("#546E7A")
+        }
+    }
 
     private fun getCacheKey(file: File): String {
         val raw = "${file.absolutePath}_${file.lastModified()}_${file.length()}"
@@ -1282,9 +1297,10 @@ class MainActivity : AppCompatActivity() {
     private fun showDetailsDialog(file: File) {
         val sizeStr = android.text.format.Formatter.formatFileSize(this, file.length())
         val dateStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
+        val ext = file.extension.uppercase(Locale.ROOT).ifEmpty { "FOLDER" }
         AlertDialog.Builder(this)
             .setTitle(file.name)
-            .setMessage("Path: ${file.absolutePath}\nSize: $sizeStr\nModified: $dateStr")
+            .setMessage("Type: $ext\nPath: ${file.absolutePath}\nSize: $sizeStr\nModified: $dateStr")
             .setPositiveButton("OK", null)
             .show()
     }
@@ -1386,7 +1402,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMiImageViewer(images: List<File>, startIndex: Int) {
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen).create()
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
 
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1401,6 +1423,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pager = ViewPager2(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                     val img = ZoomableImageView(this@MainActivity) {
@@ -1415,9 +1441,25 @@ class MainActivity : AppCompatActivity() {
                 }
                 override fun getItemCount() = images.size
                 override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-                    val iv = holder.itemView as ImageView
-                    val bmp = BitmapFactory.decodeFile(images[position].absolutePath)
-                    iv.setImageBitmap(bmp)
+                    val iv = holder.itemView as ZoomableImageView
+                    val file = images[position]
+                    val ext = file.extension.lowercase(Locale.ROOT)
+                    iv.resetZoom()
+                    if (ext == "gif" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        try {
+                            val source = ImageDecoder.createSource(file)
+                            val drawable = ImageDecoder.decodeDrawable(source)
+                            iv.setImageDrawable(drawable)
+                            if (drawable is AnimatedImageDrawable) {
+                                drawable.start()
+                            }
+                        } catch (_: Exception) {
+                            iv.setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
+                        }
+                    } else {
+                        val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        iv.setImageBitmap(bmp)
+                    }
                 }
             }
             setCurrentItem(startIndex, false)
@@ -1489,6 +1531,9 @@ class MainActivity : AppCompatActivity() {
                 var factor = detector.scaleFactor
                 val orig = saveScale
                 saveScale = (saveScale * factor).coerceIn(1f, 4f)
+                if (saveScale > 1.02f && scaleType != ScaleType.MATRIX) {
+                    scaleType = ScaleType.MATRIX
+                }
                 factor = saveScale / orig
                 matrixZoom.postScale(factor, factor, detector.focusX, detector.focusY)
                 imageMatrix = matrixZoom
@@ -1502,19 +1547,27 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (saveScale > 1.2f) {
-                    saveScale = 1f
-                    matrixZoom.reset()
+                    resetZoom()
                 } else {
+                    scaleType = ScaleType.MATRIX
                     saveScale = 2.5f
                     matrixZoom.setScale(2.5f, 2.5f, e.x, e.y)
+                    imageMatrix = matrixZoom
                 }
-                imageMatrix = matrixZoom
                 return true
             }
         })
+
         init {
-            scaleType = ScaleType.MATRIX
+            scaleType = ScaleType.FIT_CENTER
         }
+
+        fun resetZoom() {
+            saveScale = 1f
+            matrixZoom.reset()
+            scaleType = ScaleType.FIT_CENTER
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             gestureDetector.onTouchEvent(event)
             scaleDetector.onTouchEvent(event)
@@ -1532,6 +1585,7 @@ class MainActivity : AppCompatActivity() {
         inner class VH(
             val root: LinearLayout,
             val icon: ImageView,
+            val badge: TextView,
             val title: TextView,
             val sub: TextView,
             val check: TextView
@@ -1547,12 +1601,37 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
-            val iv = ImageView(this@MainActivity).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            val thumbWrap = FrameLayout(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
                     if (!isGridView) rightMargin = dp(14)
                 }
             }
+            val iv = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val tvBadge = TextView(this@MainActivity).apply {
+                textSize = 8f
+                setTextColor(Color.WHITE)
+                paint.isFakeBoldText = true
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(1), dp(4), dp(1))
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.END
+                ).apply {
+                    bottomMargin = dp(1)
+                    rightMargin = dp(1)
+                }
+                visibility = View.GONE
+            }
+            thumbWrap.addView(iv)
+            thumbWrap.addView(tvBadge)
+
             val textBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = if (isGridView) LinearLayout.LayoutParams(
@@ -1575,10 +1654,10 @@ class MainActivity : AppCompatActivity() {
                 textSize = 18f
                 setPadding(dp(8), 0, dp(4), 0)
             }
-            row.addView(iv)
+            row.addView(thumbWrap)
             row.addView(textBox)
             row.addView(tvCheck)
-            return VH(row, iv, tvName, tvSub, tvCheck)
+            return VH(row, iv, tvBadge, tvName, tvSub, tvCheck)
         }
 
         override fun getItemCount() = displayedFiles.size
@@ -1588,8 +1667,11 @@ class MainActivity : AppCompatActivity() {
             holder.title.text = file.name
             val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(file.lastModified()))
             val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
+            val extLower = file.extension.lowercase(Locale.ROOT)
+            val extUpper = extLower.uppercase(Locale.ROOT)
 
             if (file.isDirectory) {
+                holder.badge.visibility = View.GONE
                 val count = file.listFiles()?.size ?: 0
                 val itemWord = if (count == 1) "item" else "items"
                 if (isDownloadDir) {
@@ -1610,7 +1692,19 @@ class MainActivity : AppCompatActivity() {
                     holder.sub.text = "$dateStr  |  $count $itemWord"
                 }
             } else {
-                holder.sub.text = "$dateStr  |  ${android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())}"
+                val sizeStr = android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())
+                if (extUpper.isNotEmpty() && extUpper.length <= 5) {
+                    holder.badge.text = extUpper
+                    holder.badge.background = GradientDrawable().apply {
+                        setColor(getExtBadgeColor(extLower))
+                        cornerRadius = dp(4).toFloat()
+                    }
+                    holder.badge.visibility = View.VISIBLE
+                    holder.sub.text = "$dateStr  |  $extUpper  |  $sizeStr"
+                } else {
+                    holder.badge.visibility = View.GONE
+                    holder.sub.text = "$dateStr  |  $sizeStr"
+                }
             }
 
             holder.icon.clearColorFilter()
@@ -1630,9 +1724,8 @@ class MainActivity : AppCompatActivity() {
                     else -> holder.icon.setImageResource(R.drawable.ic_folder_3d)
                 }
             } else {
-                val ext = file.extension.lowercase(Locale.ROOT)
-                val isImg = ext in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
-                val isVid = ext in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
+                val isImg = extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+                val isVid = extLower in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
                 if (isImg || isVid) {
                     holder.icon.setImageResource(
                         if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery
