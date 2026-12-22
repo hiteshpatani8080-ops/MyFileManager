@@ -54,7 +54,6 @@ import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.SeekBar
@@ -2317,143 +2316,255 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMiVideoPlayer(file: File) {
         val dialog = Dialog(this)
-        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+        }
 
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val card = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1A1A22"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+                setColor(Color.BLACK)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#33FFFFFF"))
             }
             clipToOutline = true
-            setPadding(0, 0, 0, dp(10))
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(10), dp(8))
-        }
-        val tvName = TextView(this).apply {
-            text = "⋮⋮  ${file.name}"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            maxLines = 1
-            paint.isFakeBoldText = true
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnClose = TextView(this).apply {
-            text = "✕"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(2), dp(6), dp(2))
-            setOnClickListener { dialog.dismiss() }
-        }
-        header.addView(tvName)
-        header.addView(btnClose)
-        card.addView(header)
-
-        val videoContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(200)
-            )
-        }
         val videoView = VideoView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(205),
                 Gravity.CENTER
             )
         }
-        val mediaController = MediaController(this)
-        mediaController.setAnchorView(videoContainer)
-        videoView.setMediaController(mediaController)
+        card.addView(videoView)
+
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#55000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(6)
+                rightMargin = dp(6)
+            }
+        }
+        overlay.addView(btnClose)
+
+        val btnPlayPause = TextView(this).apply {
+            text = "⏸"
+            textSize = 30f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#88000000"))
+            }
+            layoutParams = FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER)
+        }
+        overlay.addView(btnPlayPause)
+
+        val bottomControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(8))
+            setBackgroundColor(Color.parseColor("#99000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+        val tvPos = TextView(this).apply {
+            text = "0:00"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+        }
+        val seekBar = SeekBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(6)
+                rightMargin = dp(6)
+            }
+        }
+        val tvDur = TextView(this).apply {
+            text = "0:00"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+        }
+        bottomControls.addView(tvPos)
+        bottomControls.addView(seekBar)
+        bottomControls.addView(tvDur)
+        overlay.addView(bottomControls)
+
+        card.addView(overlay)
+
+        fun fmtMs(ms: Int): String {
+            val s = (ms / 1000).coerceAtLeast(0)
+            return String.format(Locale.getDefault(), "%d:%02d", s / 60, s % 60)
+        }
+
+        var isSeeking = false
+        val progressRunnable = object : Runnable {
+            override fun run() {
+                try {
+                    if (dialog.isShowing && videoView.isPlaying && !isSeeking) {
+                        val cur = videoView.currentPosition
+                        seekBar.progress = cur
+                        tvPos.text = fmtMs(cur)
+                    }
+                } catch (_: Exception) {
+                }
+                if (dialog.isShowing) mainHandler.postDelayed(this, 400L)
+            }
+        }
+
+        var hideOverlayRunnable: Runnable? = null
+        fun scheduleAutoHide() {
+            hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable {
+                if (dialog.isShowing && videoView.isPlaying) {
+                    overlay.visibility = View.GONE
+                }
+            }
+            hideOverlayRunnable = r
+            mainHandler.postDelayed(r, 2600L)
+        }
+
+        fun cleanupAndDismiss() {
+            hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            mainHandler.removeCallbacks(progressRunnable)
+            try {
+                videoView.stopPlayback()
+            } catch (_: Exception) {
+            }
+            if (dialog.isShowing) dialog.dismiss()
+        }
+
         videoView.setVideoPath(file.absolutePath)
         videoView.setOnPreparedListener { mp ->
             mp.isLooping = false
+            val dur = videoView.duration.coerceAtLeast(1)
+            seekBar.max = dur
+            tvDur.text = fmtMs(dur)
             videoView.start()
+            btnPlayPause.text = "⏸"
+            mainHandler.post(progressRunnable)
+            scheduleAutoHide()
+        }
+        videoView.setOnCompletionListener {
+            btnPlayPause.text = "▶"
+            seekBar.progress = 0
+            tvPos.text = "0:00"
+            overlay.visibility = View.VISIBLE
         }
         videoView.setOnErrorListener { _, _, _ ->
-            Toast.makeText(this, "Codec unsupported in mini player, opening external...", Toast.LENGTH_SHORT).show()
-            dialog.dismiss()
-            openVideoExternal(file)
+            Toast.makeText(this, "Unsupported video format in mini player", Toast.LENGTH_SHORT).show()
+            cleanupAndDismiss()
             true
         }
-        videoContainer.addView(videoView)
-        card.addView(videoContainer)
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(4))
-        }
-        val btnExternal = TextView(this).apply {
-            text = "Open with  (MX Player / VLC / Other)"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            paint.isFakeBoldText = true
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2196F3"))
-                cornerRadius = dp(12).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                dialog.dismiss()
-                openVideoExternal(file)
+        btnPlayPause.setOnClickListener {
+            if (videoView.isPlaying) {
+                videoView.pause()
+                btnPlayPause.text = "▶"
+                hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+                overlay.visibility = View.VISIBLE
+            } else {
+                videoView.start()
+                btnPlayPause.text = "⏸"
+                scheduleAutoHide()
             }
         }
-        btnRow.addView(btnExternal)
-        card.addView(btnRow)
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) tvPos.text = fmtMs(progress)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {
+                isSeeking = true
+                hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            }
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                isSeeking = false
+                videoView.seekTo(seekBar.progress)
+                scheduleAutoHide()
+            }
+        })
+
+        btnClose.setOnClickListener { cleanupAndDismiss() }
+        dialog.setOnDismissListener {
+            hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
+            mainHandler.removeCallbacks(progressRunnable)
+            try {
+                videoView.stopPlayback()
+            } catch (_: Exception) {
+            }
+        }
 
         dialog.setContentView(card)
-        val screenWidth = (resources.displayMetrics.widthPixels * 0.88).toInt()
+        val dm = resources.displayMetrics
+        val winWidth = (dm.widthPixels * 0.90).toInt()
+        val maxX = ((dm.widthPixels - winWidth) / 2).coerceAtLeast(0)
+        val maxY = (dm.heightPixels / 3).coerceAtLeast(dp(120))
         dialog.window?.apply {
-            setLayout(screenWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(winWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.CENTER)
         }
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-        var isDragging = false
+        var startX = 0
+        var startY = 0
+        var downX = 0f
+        var downY = 0f
+        var dragging = false
 
-        val dragTouchListener = View.OnTouchListener { view, event ->
+        val dragListener = View.OnTouchListener { _, ev ->
             val win = dialog.window ?: return@OnTouchListener false
             val params = win.attributes
-            when (event.action) {
+            when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    isDragging = false
+                    startX = params.x
+                    startY = params.y
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    dragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - initialTouchX
-                    val dy = event.rawY - initialTouchY
-                    if (abs(dx) > 10 || abs(dy) > 10) {
-                        isDragging = true
-                        params.x = initialX + dx.toInt()
-                        params.y = initialY + dy.toInt()
+                    val dx = ev.rawX - downX
+                    val dy = ev.rawY - downY
+                    if (abs(dx) > 12 || abs(dy) > 12) {
+                        dragging = true
+                        params.x = (startX + dx.toInt()).coerceIn(-maxX, maxX)
+                        params.y = (startY + dy.toInt()).coerceIn(-maxY, maxY)
                         win.attributes = params
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging && view == videoContainer) {
-                        if (mediaController.isShowing) mediaController.hide() else mediaController.show()
+                    if (!dragging) {
+                        if (overlay.visibility == View.VISIBLE) {
+                            overlay.visibility = View.GONE
+                        } else {
+                            overlay.visibility = View.VISIBLE
+                            scheduleAutoHide()
+                        }
                     }
                     true
                 }
@@ -2461,11 +2572,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        header.setOnTouchListener(dragTouchListener)
-        videoContainer.setOnTouchListener(dragTouchListener)
-        card.setOnTouchListener(dragTouchListener)
+        overlay.setOnTouchListener(dragListener)
+        videoView.setOnTouchListener(dragListener)
 
-        dialog.setCanceledOnTouchOutside(true)
         dialog.show()
     }
 
