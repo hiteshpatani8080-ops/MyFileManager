@@ -81,6 +81,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -94,6 +95,9 @@ class MainActivity : AppCompatActivity() {
     private var searchRunnable: Runnable? = null
 
     private lateinit var memoryCache: LruCache<String, Bitmap>
+    private val apkIconCache = LruCache<String, Drawable>(64)
+    private val folderCountCache = ConcurrentHashMap<String, Int>()
+    private val dateFormatter = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
     private val diskCacheDir: File by lazy { File(cacheDir, "thumbs").apply { mkdirs() } }
 
     private var currentDir: File = Environment.getExternalStorageDirectory()
@@ -176,10 +180,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fileAdapter: FileAdapter
 
     private var pendingIconTargetFolder: File? = null
-    private var pullStartY = 0f
-    private var vaultPullTriggered = false
-    private var pullVaultBanner: LinearLayout? = null
-    private var tvPullVaultStatus: TextView? = null
 
     private fun folderIconKey(dir: File): String = "folder_icon_${getCacheKey(dir)}"
 
@@ -226,6 +226,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     val outFile = File(filesDir, "custom_folder_icon.png")
                     tempFile.copyTo(outFile, overwrite = true)
+                    memoryCache.remove("global_custom_folder_icon")
                     iconMode = "custom"
                     fileAdapter.notifyDataSetChanged()
                     Toast.makeText(this, "Custom folder icon applied!", Toast.LENGTH_SHORT).show()
@@ -256,6 +257,11 @@ class MainActivity : AppCompatActivity() {
         buildUI()
         setContentView(rootContainer)
         loadDirectory(currentDir)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
     }
 
     override fun onDestroy() {
@@ -641,82 +647,19 @@ class MainActivity : AppCompatActivity() {
         }
         contentLayout.addView(tvEmptyState)
 
-        val banner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(Color.parseColor("#121824"))
-            visibility = View.GONE
-        }
-        val tvBanner = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            paint.isFakeBoldText = true
-        }
-        banner.addView(tvBanner)
-        contentLayout.addView(banner)
-        pullVaultBanner = banner
-        tvPullVaultStatus = tvBanner
-
         recyclerView = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             )
             setPadding(dp(6), 0, dp(6), dp(6))
             clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_NEVER
             setHasFixedSize(true)
-            setItemViewCacheSize(20)
+            setItemViewCacheSize(16)
         }
         fileAdapter = FileAdapter()
         updateRecyclerLayoutManager()
         recyclerView.adapter = fileAdapter
-
-        val pullThreshold = dp(110).toFloat()
-        recyclerView.setOnTouchListener { v, event ->
-            val atTop = !isSelectionMode &&
-                activeTab == "storage" &&
-                currentDir == Environment.getExternalStorageDirectory() &&
-                recyclerView.computeVerticalScrollOffset() == 0
-
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    pullStartY = event.rawY
-                    vaultPullTriggered = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (atTop) {
-                        val dy = event.rawY - pullStartY
-                        if (dy > dp(24)) {
-                            banner.visibility = View.VISIBLE
-                            if (dy >= pullThreshold) {
-                                vaultPullTriggered = true
-                                tvBanner.setTextColor(Color.parseColor("#64B5F6"))
-                                tvBanner.text = "🔒  Release to open private folder"
-                            } else {
-                                vaultPullTriggered = false
-                                tvBanner.setTextColor(Color.parseColor("#B0BEC5"))
-                                tvBanner.text = "↓  Release to refresh"
-                            }
-                        }
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val shouldOpenVault = vaultPullTriggered && atTop
-                    val shouldRefresh = banner.visibility == View.VISIBLE && !shouldOpenVault
-                    banner.visibility = View.GONE
-                    vaultPullTriggered = false
-                    if (shouldOpenVault) {
-                        openVault()
-                        return@setOnTouchListener true
-                    } else if (shouldRefresh) {
-                        loadDirectory(currentDir)
-                    }
-                }
-            }
-            v.onTouchEvent(event)
-            false
-        }
-
         contentLayout.addView(recyclerView)
 
         rootContainer.addView(contentLayout)
@@ -945,8 +888,14 @@ class MainActivity : AppCompatActivity() {
 
         ioExecutor.execute {
             val list = dir.listFiles()?.toList() ?: emptyList()
+            val counts = ConcurrentHashMap<String, Int>()
+            list.asSequence().filter { it.isDirectory }.forEach { folder ->
+                counts[folder.absolutePath] = folder.list()?.size ?: 0
+            }
             val sorted = filterAndSort(list)
             runOnUiThread {
+                folderCountCache.clear()
+                folderCountCache.putAll(counts)
                 displayedFiles = sorted.toMutableList()
                 tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                 fileAdapter.notifyDataSetChanged()
@@ -2783,14 +2732,14 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val file = displayedFiles[position]
             holder.title.text = file.name
-            val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(file.lastModified()))
+            val dateStr = dateFormatter.format(Date(file.lastModified()))
             val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
             val extLower = file.extension.lowercase(Locale.ROOT)
             val extUpper = extLower.uppercase(Locale.ROOT)
 
             if (file.isDirectory) {
                 holder.badge.visibility = View.GONE
-                val count = file.listFiles()?.size ?: 0
+                val count = folderCountCache[file.absolutePath] ?: 0
                 val itemCountStr = formatItemCount(count)
                 val baseSub = if (isDownloadDir) {
                     val rawText = "↓  $dateStr  |  $itemCountStr"
@@ -2830,20 +2779,39 @@ class MainActivity : AppCompatActivity() {
                     if (cached != null) {
                         holder.icon.setImageBitmap(cached)
                     } else {
-                        val bmp = BitmapFactory.decodeFile(perFolderIcon.absolutePath)
-                        if (bmp != null) {
-                            memoryCache.put(memKey, bmp)
-                            holder.icon.setImageBitmap(bmp)
-                        } else {
-                            holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                        holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                        ioExecutor.execute {
+                            val bmp = BitmapFactory.decodeFile(perFolderIcon.absolutePath)
+                            if (bmp != null) {
+                                memoryCache.put(memKey, bmp)
+                                runOnUiThread {
+                                    if (holder.icon.tag == file.absolutePath) {
+                                        holder.icon.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
                     when (iconMode) {
                         "custom" -> {
                             val customFile = File(filesDir, "custom_folder_icon.png")
-                            if (customFile.exists()) {
-                                holder.icon.setImageBitmap(BitmapFactory.decodeFile(customFile.absolutePath))
+                            val cachedCustom = memoryCache.get("global_custom_folder_icon")
+                            if (cachedCustom != null) {
+                                holder.icon.setImageBitmap(cachedCustom)
+                            } else if (customFile.exists()) {
+                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                                ioExecutor.execute {
+                                    val bmp = BitmapFactory.decodeFile(customFile.absolutePath)
+                                    if (bmp != null) {
+                                        memoryCache.put("global_custom_folder_icon", bmp)
+                                        runOnUiThread {
+                                            if (holder.icon.tag == file.absolutePath) {
+                                                holder.icon.setImageBitmap(bmp)
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 holder.icon.setImageResource(R.drawable.ic_folder_3d)
                             }
@@ -2947,13 +2915,19 @@ class MainActivity : AppCompatActivity() {
                     }
                     extLower == "apk" -> {
                         holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                        holder.icon.setImageResource(R.drawable.ic_cat_apks)
-                        ioExecutor.execute {
-                            val apkDrawable = getApkIcon(file)
-                            if (apkDrawable != null) {
-                                runOnUiThread {
-                                    if (holder.icon.tag == file.absolutePath) {
-                                        holder.icon.setImageDrawable(apkDrawable)
+                        val cachedApk = apkIconCache.get(file.absolutePath)
+                        if (cachedApk != null) {
+                            holder.icon.setImageDrawable(cachedApk)
+                        } else {
+                            holder.icon.setImageResource(R.drawable.ic_cat_apks)
+                            ioExecutor.execute {
+                                val apkDrawable = getApkIcon(file)
+                                if (apkDrawable != null) {
+                                    apkIconCache.put(file.absolutePath, apkDrawable)
+                                    runOnUiThread {
+                                        if (holder.icon.tag == file.absolutePath) {
+                                            holder.icon.setImageDrawable(apkDrawable)
+                                        }
                                     }
                                 }
                             }
