@@ -639,9 +639,21 @@ class MainActivity : AppCompatActivity() {
             "Screenshots" -> {
                 val dcimScreenshots = File(root, "DCIM/Screenshots")
                 val picScreenshots = File(root, "Pictures/Screenshots")
-                val target = if (dcimScreenshots.exists()) dcimScreenshots else picScreenshots
+                val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
                 tvTitle.text = "Screenshots"
-                loadDirectory(target)
+                typeSection.visibility = View.GONE
+                ioExecutor.execute {
+                    val target = if (dcimScreenshots.exists()) dcimScreenshots else picScreenshots
+                    val found = target.listFiles()?.filter {
+                        it.isFile && imgExts.contains(it.extension.lowercase(Locale.ROOT))
+                    } ?: emptyList()
+                    val sorted = filterAndSort(found)
+                    runOnUiThread {
+                        displayedFiles = sorted.toMutableList()
+                        tvPath.text = "${displayedFiles.size} screenshots"
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
             }
             "Camera" -> {
                 tvTitle.text = "Camera"
@@ -675,15 +687,21 @@ class MainActivity : AppCompatActivity() {
                     else -> emptySet()
                 }
                 val cameraPath = File(root, "DCIM/Camera").absolutePath
+                val dcimScreenPath = File(root, "DCIM/Screenshots").absolutePath
+                val picScreenPath = File(root, "Pictures/Screenshots").absolutePath
                 tvTitle.text = cat
                 typeSection.visibility = View.GONE
                 ioExecutor.execute {
                     val found = mutableListOf<File>()
                     scanByExt(root, exts, found, 3)
-                    val finalFiles = if (cat == "Videos") {
-                        found.filter { !it.absolutePath.startsWith(cameraPath) }
-                    } else {
-                        found
+                    val finalFiles = when (cat) {
+                        "Videos" -> found.filter { !it.absolutePath.startsWith(cameraPath) }
+                        "Images" -> found.filter {
+                            !it.absolutePath.startsWith(dcimScreenPath) &&
+                                !it.absolutePath.startsWith(picScreenPath) &&
+                                !it.absolutePath.startsWith(cameraPath)
+                        }
+                        else -> found
                     }
                     val sorted = filterAndSort(finalFiles)
                     runOnUiThread {
@@ -1613,7 +1631,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 val ext = file.extension.lowercase(Locale.ROOT)
-                val isImg = ext in listOf("jpg", "jpeg", "png", "webp", "bmp")
+                val isImg = ext in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
                 val isVid = ext in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
                 if (isImg || isVid) {
                     holder.icon.setImageResource(
