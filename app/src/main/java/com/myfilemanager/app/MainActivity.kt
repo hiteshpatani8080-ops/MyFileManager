@@ -175,21 +175,68 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var fileAdapter: FileAdapter
 
+    private var pendingIconTargetFolder: File? = null
+    private var pullStartY = 0f
+    private var vaultPullTriggered = false
+    private var pullVaultBanner: LinearLayout? = null
+    private var tvPullVaultStatus: TextView? = null
+
+    private fun folderIconKey(dir: File): String = "folder_icon_${getCacheKey(dir)}"
+
+    private fun getFolderCustomIconFile(dir: File): File? {
+        if (!dir.isDirectory) return null
+        val relName = prefs.getString(folderIconKey(dir), null) ?: return null
+        val f = File(filesDir, relName)
+        return if (f.exists()) f else null
+    }
+
+    private fun setFolderCustomIcon(dir: File, sourceFile: File) {
+        val iconName = "folder_icon_${getCacheKey(dir)}.png"
+        val outFile = File(filesDir, iconName)
+        sourceFile.inputStream().use { input ->
+            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        }
+        prefs.edit().putString(folderIconKey(dir), iconName).apply()
+    }
+
+    private fun clearFolderCustomIcon(dir: File) {
+        val relName = prefs.getString(folderIconKey(dir), null)
+        if (relName != null) {
+            File(filesDir, relName).delete()
+        }
+        prefs.edit().remove(folderIconKey(dir)).apply()
+    }
+
     private val pickCustomIconLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             try {
+                val targetFolder = pendingIconTargetFolder
+                val tempFile = File(cacheDir, "picked_icon_temp.png")
                 contentResolver.openInputStream(uri)?.use { input ->
-                    val outFile = File(filesDir, "custom_folder_icon.png")
-                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    FileOutputStream(tempFile).use { output -> input.copyTo(output) }
                 }
-                iconMode = "custom"
-                fileAdapter.notifyDataSetChanged()
-                Toast.makeText(this, "Custom folder icon applied!", Toast.LENGTH_SHORT).show()
+                if (targetFolder != null && targetFolder.isDirectory) {
+                    setFolderCustomIcon(targetFolder, tempFile)
+                    pendingIconTargetFolder = null
+                    memoryCache.remove("folder_icon_${targetFolder.absolutePath}")
+                    fileAdapter.notifyDataSetChanged()
+                    Toast.makeText(this, "Icon updated for ${targetFolder.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    val outFile = File(filesDir, "custom_folder_icon.png")
+                    tempFile.copyTo(outFile, overwrite = true)
+                    iconMode = "custom"
+                    fileAdapter.notifyDataSetChanged()
+                    Toast.makeText(this, "Custom folder icon applied!", Toast.LENGTH_SHORT).show()
+                }
+                tempFile.delete()
             } catch (e: Exception) {
+                pendingIconTargetFolder = null
                 Toast.makeText(this, "Failed to load icon: ${e.message}", Toast.LENGTH_SHORT).show()
             }
+        } else {
+            pendingIconTargetFolder = null
         }
     }
 
@@ -594,6 +641,23 @@ class MainActivity : AppCompatActivity() {
         }
         contentLayout.addView(tvEmptyState)
 
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.parseColor("#121824"))
+            visibility = View.GONE
+        }
+        val tvBanner = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+        }
+        banner.addView(tvBanner)
+        contentLayout.addView(banner)
+        pullVaultBanner = banner
+        tvPullVaultStatus = tvBanner
+
         recyclerView = RecyclerView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -606,6 +670,53 @@ class MainActivity : AppCompatActivity() {
         fileAdapter = FileAdapter()
         updateRecyclerLayoutManager()
         recyclerView.adapter = fileAdapter
+
+        val pullThreshold = dp(110).toFloat()
+        recyclerView.setOnTouchListener { v, event ->
+            val atTop = !isSelectionMode &&
+                activeTab == "storage" &&
+                currentDir == Environment.getExternalStorageDirectory() &&
+                recyclerView.computeVerticalScrollOffset() == 0
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullStartY = event.rawY
+                    vaultPullTriggered = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (atTop) {
+                        val dy = event.rawY - pullStartY
+                        if (dy > dp(24)) {
+                            banner.visibility = View.VISIBLE
+                            if (dy >= pullThreshold) {
+                                vaultPullTriggered = true
+                                tvBanner.setTextColor(Color.parseColor("#64B5F6"))
+                                tvBanner.text = "🔒  Release to open private folder"
+                            } else {
+                                vaultPullTriggered = false
+                                tvBanner.setTextColor(Color.parseColor("#B0BEC5"))
+                                tvBanner.text = "↓  Release to refresh"
+                            }
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val shouldOpenVault = vaultPullTriggered && atTop
+                    val shouldRefresh = banner.visibility == View.VISIBLE && !shouldOpenVault
+                    banner.visibility = View.GONE
+                    vaultPullTriggered = false
+                    if (shouldOpenVault) {
+                        openVault()
+                        return@setOnTouchListener true
+                    } else if (shouldRefresh) {
+                        loadDirectory(currentDir)
+                    }
+                }
+            }
+            v.onTouchEvent(event)
+            false
+        }
+
         contentLayout.addView(recyclerView)
 
         rootContainer.addView(contentLayout)
@@ -1044,9 +1155,22 @@ class MainActivity : AppCompatActivity() {
     private fun showSelectionMorePopup(anchor: View) {
         val popup = PopupMenu(this, anchor)
         val isFavView = isCategoryView && activeCategoryName == "Favourites"
+        val isVaultView = currentDir == vaultDir
+        val singleFolder = selectedFiles.singleOrNull()?.takeIf { it.isDirectory }
+
         popup.menu.add("Copy")
-        popup.menu.add("Make private")
+        if (!isVaultView) {
+            popup.menu.add("Make private")
+        } else {
+            popup.menu.add("Remove from vault")
+        }
         popup.menu.add(if (isFavView) "Remove from favourites" else "Add to favourites")
+        if (singleFolder != null) {
+            popup.menu.add("Change folder icon")
+            if (getFolderCustomIconFile(singleFolder) != null) {
+                popup.menu.add("Reset folder icon")
+            }
+        }
         if (selectedFiles.size == 1) popup.menu.add("Rename")
         popup.menu.add("Compress")
         if (selectedFiles.size == 1) popup.menu.add("Details")
@@ -1059,6 +1183,11 @@ class MainActivity : AppCompatActivity() {
                     openDestinationPicker(targets, moveMode = false)
                 }
                 "Make private" -> moveSelectedToVault()
+                "Remove from vault" -> {
+                    val targets = selectedFiles.toList()
+                    exitSelectionMode()
+                    openDestinationPicker(targets, moveMode = true)
+                }
                 "Add to favourites" -> {
                     val favs = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toMutableSet()
                     selectedFiles.forEach { favs.add(it.absolutePath) }
@@ -1074,6 +1203,24 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Removed from favourites", Toast.LENGTH_SHORT).show()
                     exitSelectionMode()
                     openCategory("Favourites")
+                }
+                "Change folder icon" -> {
+                    val folder = selectedFiles.singleOrNull()?.takeIf { it.isDirectory }
+                    if (folder != null) {
+                        pendingIconTargetFolder = folder
+                        exitSelectionMode()
+                        pickCustomIconLauncher.launch(arrayOf("image/*"))
+                    }
+                }
+                "Reset folder icon" -> {
+                    val folder = selectedFiles.singleOrNull()?.takeIf { it.isDirectory }
+                    if (folder != null) {
+                        clearFolderCustomIcon(folder)
+                        memoryCache.remove("folder_icon_${folder.absolutePath}")
+                        exitSelectionMode()
+                        fileAdapter.notifyDataSetChanged()
+                        Toast.makeText(this, "Reset icon for ${folder.name}", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 "Rename" -> showRenameDialog(selectedFiles.first())
                 "Compress" -> compressSelected()
@@ -1307,6 +1454,7 @@ class MainActivity : AppCompatActivity() {
                         fileAdapter.notifyDataSetChanged()
                     }
                     2 -> {
+                        pendingIconTargetFolder = null
                         pickCustomIconLauncher.launch(arrayOf("image/*"))
                     }
                 }
@@ -1666,7 +1814,8 @@ class MainActivity : AppCompatActivity() {
         isCutMode = moveMode
 
         val rootDir = Environment.getExternalStorageDirectory()
-        var browsedDir = if (currentDir.isDirectory) currentDir else rootDir
+        var browsedDir = if (currentDir == vaultDir) rootDir else if (currentDir.isDirectory) currentDir else rootDir
+        val isVaultDecryptOut = moveMode && files.any { it.absolutePath.startsWith(vaultDir.absolutePath) }
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         dialog.window?.apply {
@@ -1685,7 +1834,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(18), dp(12), dp(10))
         }
         val tvHeading = TextView(this).apply {
-            text = if (moveMode) "Move to" else "Copy to"
+            text = when {
+                isVaultDecryptOut -> "Decrypt and save to..."
+                moveMode -> "Move to"
+                else -> "Copy to"
+            }
             textSize = 18f
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
@@ -1763,7 +1916,11 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#181820"))
         }
         val btnPaste = Button(this).apply {
-            text = if (moveMode) "Move" else "Paste"
+            text = when {
+                isVaultDecryptOut -> "Remove"
+                moveMode -> "Move"
+                else -> "Paste"
+            }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             }
@@ -1841,6 +1998,7 @@ class MainActivity : AppCompatActivity() {
         if (items.isEmpty()) return
         if (!targetDir.exists()) targetDir.mkdirs()
 
+        val isVaultOut = isMove && items.any { it.absolutePath.startsWith(vaultDir.absolutePath) }
         val (barAndPb, tvStatus) = ensureTransferProgressBar()
         val (barView, pbView) = barAndPb
 
@@ -1848,7 +2006,7 @@ class MainActivity : AppCompatActivity() {
             pasteBanner.visibility = View.GONE
             barView.visibility = View.VISIBLE
             pbView.progress = 0
-            tvStatus.text = "${if (isMove) "Moving" else "Copying"} 0% (0/${items.size})"
+            tvStatus.text = if (isVaultOut) "Removing... 0%" else "${if (isMove) "Moving" else "Copying"} 0% (0/${items.size})"
         }
 
         ioExecutor.execute {
@@ -1906,7 +2064,11 @@ class MainActivity : AppCompatActivity() {
                 val pct = (((idx + 1) * 100f) / items.size.coerceAtLeast(1)).toInt().coerceIn(1, 100)
                 runOnUiThread {
                     pbView.progress = pct
-                    tvStatus.text = "${if (isMove) "Moving" else "Copying"} $pct% (${idx + 1}/${items.size}) • ${src.name}"
+                    tvStatus.text = if (isVaultOut) {
+                        "Removing... $pct%"
+                    } else {
+                        "${if (isMove) "Moving" else "Copying"} $pct% (${idx + 1}/${items.size}) • ${src.name}"
+                    }
                 }
             }
 
@@ -1916,10 +2078,12 @@ class MainActivity : AppCompatActivity() {
                     isCutMode = false
                 }
                 pbView.progress = 100
-                tvStatus.text = "${if (isMove) "Moved" else "Copied"} 100%"
+                tvStatus.text = if (isVaultOut) "Removed 100%" else "${if (isMove) "Moved" else "Copied"} 100%"
                 mainHandler.postDelayed({ barView.visibility = View.GONE }, 900L)
 
                 val msg = when {
+                    successCount > 0 && failCount == 0 && isVaultOut ->
+                        "Moved files to ${if (targetDir == Environment.getExternalStorageDirectory()) "Internal shared storage" else targetDir.name} successfully"
                     successCount > 0 && failCount == 0 ->
                         if (isMove) "Moved ${formatItemCount(successCount)}" else "Copied ${formatItemCount(successCount)}"
                     successCount > 0 ->
@@ -1928,6 +2092,9 @@ class MainActivity : AppCompatActivity() {
                         "Paste failed: ${lastError ?: "Permission / storage error"}"
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                if (targetDir != vaultDir) {
+                    tvTitle.text = if (targetDir == Environment.getExternalStorageDirectory()) "Storage" else targetDir.name
+                }
                 loadDirectory(targetDir)
             }
         }
@@ -2656,17 +2823,34 @@ class MainActivity : AppCompatActivity() {
 
             if (file.isDirectory) {
                 holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                when (iconMode) {
-                    "custom" -> {
-                        val customFile = File(filesDir, "custom_folder_icon.png")
-                        if (customFile.exists()) {
-                            holder.icon.setImageBitmap(BitmapFactory.decodeFile(customFile.absolutePath))
+                val perFolderIcon = getFolderCustomIconFile(file)
+                if (perFolderIcon != null) {
+                    val memKey = "folder_icon_${file.absolutePath}"
+                    val cached = memoryCache.get(memKey)
+                    if (cached != null) {
+                        holder.icon.setImageBitmap(cached)
+                    } else {
+                        val bmp = BitmapFactory.decodeFile(perFolderIcon.absolutePath)
+                        if (bmp != null) {
+                            memoryCache.put(memKey, bmp)
+                            holder.icon.setImageBitmap(bmp)
                         } else {
                             holder.icon.setImageResource(R.drawable.ic_folder_3d)
                         }
                     }
-                    "minimal" -> holder.icon.setImageResource(android.R.drawable.ic_menu_agenda)
-                    else -> holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                } else {
+                    when (iconMode) {
+                        "custom" -> {
+                            val customFile = File(filesDir, "custom_folder_icon.png")
+                            if (customFile.exists()) {
+                                holder.icon.setImageBitmap(BitmapFactory.decodeFile(customFile.absolutePath))
+                            } else {
+                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                            }
+                        }
+                        "minimal" -> holder.icon.setImageResource(android.R.drawable.ic_menu_agenda)
+                        else -> holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                    }
                 }
             } else {
                 val isImg = extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
