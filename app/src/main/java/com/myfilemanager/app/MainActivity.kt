@@ -13,11 +13,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.LruCache
 import android.util.Size
 import android.view.GestureDetector
 import android.view.Gravity
@@ -50,6 +53,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,13 +64,17 @@ import java.util.zip.ZipOutputStream
 class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("my_fm_prefs", Context.MODE_PRIVATE) }
-    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var searchRunnable: Runnable? = null
+
+    private lateinit var memoryCache: LruCache<String, Bitmap>
+    private val diskCacheDir: File by lazy { File(cacheDir, "thumbs").apply { mkdirs() } }
 
     private var currentDir: File = Environment.getExternalStorageDirectory()
     private var displayedFiles: MutableList<File> = mutableListOf()
     private val selectedFiles: MutableSet<File> = mutableSetOf()
     private var isSelectionMode = false
-    private var isCategoryExpanded = false
     private var activeTab = "storage"
 
     private var clipboardFiles: List<File> = emptyList()
@@ -112,8 +120,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTitle: TextView
     private lateinit var tvPath: TextView
     private lateinit var typeSection: LinearLayout
-    private lateinit var tvMoreToggle: TextView
-    private lateinit var extraCategoryGrid: GridLayout
     private lateinit var recyclerView: RecyclerView
     private lateinit var bottomNavBar: LinearLayout
     private lateinit var bottomActionBar: LinearLayout
@@ -146,10 +152,22 @@ class MainActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
+        val cacheSizeKb = (maxMemoryKb / 8).coerceAtLeast(4096)
+        memoryCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int = bitmap.byteCount / 1024
+        }
+
         checkStoragePermission()
         buildUI()
         setContentView(rootContainer)
         loadDirectory(currentDir)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        searchRunnable?.let { mainHandler.removeCallbacks(it) }
+        ioExecutor.shutdownNow()
     }
 
     private fun checkStoragePermission() {
@@ -168,10 +186,65 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bgColor() = if (isDarkMode) Color.parseColor("#000000") else Color.parseColor("#F5F5F5")
-    private fun surfaceColor() = if (isDarkMode) Color.parseColor("#1A1A1A") else Color.parseColor("#FFFFFF")
+    private fun surfaceColor() = if (isDarkMode) Color.parseColor("#16161E") else Color.parseColor("#FFFFFF")
     private fun textPrimary() = if (isDarkMode) Color.parseColor("#FFFFFF") else Color.parseColor("#111111")
     private fun textSecondary() = if (isDarkMode) Color.parseColor("#9E9E9E") else Color.parseColor("#666666")
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun getCacheKey(file: File): String {
+        val raw = "${file.absolutePath}_${file.lastModified()}_${file.length()}"
+        val md = MessageDigest.getInstance("MD5")
+        return md.digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun getCachedThumbnail(file: File, isVideo: Boolean): Bitmap? {
+        val key = getCacheKey(file)
+        memoryCache.get(key)?.let { return it }
+
+        val diskFile = File(diskCacheDir, "$key.jpg")
+        if (diskFile.exists()) {
+            BitmapFactory.decodeFile(diskFile.absolutePath)?.let { bmp ->
+                memoryCache.put(key, bmp)
+                return bmp
+            }
+        }
+
+        val bmp: Bitmap? = try {
+            if (isVideo) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ThumbnailUtils.createVideoThumbnail(file, Size(144, 144), null)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            }
+        } catch (_: Exception) {
+            null
+        }
+
+        if (bmp != null) {
+            memoryCache.put(key, bmp)
+            try {
+                FileOutputStream(diskFile).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return bmp
+    }
 
     private fun buildUI() {
         rootContainer = LinearLayout(this).apply {
@@ -186,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         topBarNormal = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(12), dp(10))
+            setPadding(dp(16), dp(14), dp(12), dp(8))
         }
         val titleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -286,71 +359,44 @@ class MainActivity : AppCompatActivity() {
 
         typeSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(8))
+            setPadding(dp(10), dp(4), dp(10), dp(6))
         }
-        val typeHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(8))
-        }
+
         val tvTypeLabel = TextView(this).apply {
-            text = "Type"
+            text = "Categories"
             textSize = 14f
             setTextColor(textSecondary())
             paint.isFakeBoldText = true
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(dp(6), dp(2), dp(6), dp(6))
         }
-        tvMoreToggle = TextView(this).apply {
-            text = "More ▼"
-            textSize = 13f
-            setTextColor(textSecondary())
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener {
-                isCategoryExpanded = !isCategoryExpanded
-                extraCategoryGrid.visibility = if (isCategoryExpanded) View.VISIBLE else View.GONE
-                text = if (isCategoryExpanded) "More ▲" else "More ▼"
-            }
-        }
-        typeHeader.addView(tvTypeLabel)
-        typeHeader.addView(tvMoreToggle)
-        typeSection.addView(typeHeader)
+        typeSection.addView(tvTypeLabel)
 
-        val defaultGrid = GridLayout(this).apply {
-            columnCount = 2
+        val glowingGrid = GridLayout(this).apply {
+            columnCount = 4
             useDefaultMargins = false
         }
         listOf(
-            "Docs" to R.drawable.ic_cat_docs,
-            "Images" to R.drawable.ic_cat_images,
-            "Videos" to R.drawable.ic_cat_videos,
-            "Music" to R.drawable.ic_cat_music
-        ).forEach { (name, iconRes) ->
-            defaultGrid.addView(createCategoryTile(name, iconRes))
+            Triple("Docs", R.drawable.ic_cat_docs, "#42A5F5"),
+            Triple("Images", R.drawable.ic_cat_images, "#AB47BC"),
+            Triple("Videos", R.drawable.ic_cat_videos, "#26C6DA"),
+            Triple("Music", R.drawable.ic_cat_music, "#EC407A"),
+            Triple("Archives", R.drawable.ic_cat_archives, "#FFA726"),
+            Triple("APKs", R.drawable.ic_cat_apks, "#66BB6A"),
+            Triple("Downloads", R.drawable.ic_cat_downloads, "#29B6F6"),
+            Triple("Favourites", R.drawable.ic_cat_favourites, "#EF5350"),
+            Triple("Screenshots", R.drawable.ic_cat_screenshots, "#5C6BC0"),
+            Triple("Camera", R.drawable.ic_cat_camera, "#26A69A"),
+            Triple("Recorder", R.drawable.ic_cat_recorder, "#7E57C2"),
+            Triple("Vault", R.drawable.ic_cat_vault, "#FFCA28")
+        ).forEach { (name, iconRes, glowHex) ->
+            glowingGrid.addView(createGlowingCategoryTile(name, iconRes, glowHex))
         }
-        typeSection.addView(defaultGrid)
-
-        extraCategoryGrid = GridLayout(this).apply {
-            columnCount = 2
-            visibility = View.GONE
-        }
-        listOf(
-            "Archives" to R.drawable.ic_cat_archives,
-            "APKs" to R.drawable.ic_cat_apks,
-            "Transfers & downloads" to R.drawable.ic_cat_downloads,
-            "Favourites" to R.drawable.ic_cat_favourites,
-            "Screenshots" to R.drawable.ic_cat_screenshots,
-            "Camera" to R.drawable.ic_cat_camera,
-            "Recorder" to R.drawable.ic_cat_recorder,
-            "Private Vault" to R.drawable.ic_cat_vault
-        ).forEach { (name, iconRes) ->
-            extraCategoryGrid.addView(createCategoryTile(name, iconRes))
-        }
-        typeSection.addView(extraCategoryGrid)
+        typeSection.addView(glowingGrid)
 
         val storageHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(10), dp(4), dp(4))
+            setPadding(dp(6), dp(10), dp(6), dp(4))
         }
         val tvInternal = TextView(this).apply {
             text = "Internal storage"
@@ -378,6 +424,8 @@ class MainActivity : AppCompatActivity() {
             )
             setPadding(dp(6), 0, dp(6), dp(6))
             clipToPadding = false
+            setHasFixedSize(true)
+            setItemViewCacheSize(20)
         }
         fileAdapter = FileAdapter()
         updateRecyclerLayoutManager()
@@ -440,15 +488,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun createCategoryTile(title: String, iconRes: Int): View {
+    private fun createGlowingCategoryTile(title: String, iconRes: Int, glowHex: String): View {
+        val baseGlow = Color.parseColor(glowHex)
+        val strokeColor = Color.argb(140, Color.red(baseGlow), Color.green(baseGlow), Color.blue(baseGlow))
+        val tintBg = if (isDarkMode) {
+            Color.argb(38, Color.red(baseGlow), Color.green(baseGlow), Color.blue(baseGlow))
+        } else {
+            Color.WHITE
+        }
+
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(10), dp(4), dp(8))
             background = GradientDrawable().apply {
-                setColor(surfaceColor())
+                setColor(tintBg)
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#2A2A2A"))
+                setStroke(dp(1), strokeColor)
             }
             layoutParams = GridLayout.LayoutParams().apply {
                 width = 0
@@ -461,16 +517,17 @@ class MainActivity : AppCompatActivity() {
         val iconView = ImageView(this).apply {
             setImageResource(iconRes)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
-                rightMargin = dp(10)
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                bottomMargin = dp(4)
             }
         }
         val label = TextView(this).apply {
             text = title
-            textSize = 13f
+            textSize = 11f
             setTextColor(textPrimary())
             paint.isFakeBoldText = true
-            maxLines = 2
+            gravity = Gravity.CENTER
+            maxLines = 1
         }
         card.addView(iconView)
         card.addView(label)
@@ -534,21 +591,31 @@ class MainActivity : AppCompatActivity() {
         } else {
             View.GONE
         }
-        val list = dir.listFiles()?.toList() ?: emptyList()
-        displayedFiles = filterAndSort(list).toMutableList()
-        fileAdapter.notifyDataSetChanged()
+        ioExecutor.execute {
+            val list = dir.listFiles()?.toList() ?: emptyList()
+            val sorted = filterAndSort(list)
+            runOnUiThread {
+                displayedFiles = sorted.toMutableList()
+                fileAdapter.notifyDataSetChanged()
+            }
+        }
     }
 
     private fun loadRecentFiles() {
         tvPath.text = "Recent files"
-        val result = mutableListOf<File>()
-        scanQuick(Environment.getExternalStorageDirectory(), result, 2)
-        displayedFiles = result.sortedByDescending { it.lastModified() }.take(50).toMutableList()
-        fileAdapter.notifyDataSetChanged()
+        ioExecutor.execute {
+            val result = mutableListOf<File>()
+            scanQuick(Environment.getExternalStorageDirectory(), result, 2)
+            val recent = result.sortedByDescending { it.lastModified() }.take(50)
+            runOnUiThread {
+                displayedFiles = recent.toMutableList()
+                fileAdapter.notifyDataSetChanged()
+            }
+        }
     }
 
     private fun openCategory(cat: String) {
-        if (cat == "Private Vault") {
+        if (cat == "Vault") {
             openVault()
             return
         }
@@ -563,10 +630,35 @@ class MainActivity : AppCompatActivity() {
         }
         val root = Environment.getExternalStorageDirectory()
         when (cat) {
-            "Transfers & downloads" -> loadDirectory(File(root, "Download"))
-            "Screenshots" -> loadDirectory(File(root, "Pictures/Screenshots"))
-            "Camera" -> loadDirectory(File(root, "DCIM/Camera"))
-            "Recorder" -> loadDirectory(File(root, "Recordings"))
+            "Downloads" -> loadDirectory(File(root, "Download"))
+            "Screenshots" -> {
+                val dcimScreenshots = File(root, "DCIM/Screenshots")
+                val picScreenshots = File(root, "Pictures/Screenshots")
+                val target = if (dcimScreenshots.exists()) dcimScreenshots else picScreenshots
+                tvTitle.text = "Screenshots"
+                loadDirectory(target)
+            }
+            "Camera" -> {
+                tvTitle.text = "Camera"
+                loadDirectory(File(root, "DCIM/Camera"))
+            }
+            "Recorder" -> {
+                val cameraDir = File(root, "DCIM/Camera")
+                val videoExts = setOf("mp4", "mkv", "3gp", "mov", "webm")
+                tvTitle.text = "Camera Videos"
+                typeSection.visibility = View.GONE
+                ioExecutor.execute {
+                    val found = cameraDir.listFiles()?.filter {
+                        it.isFile && videoExts.contains(it.extension.lowercase(Locale.ROOT))
+                    } ?: emptyList()
+                    val sorted = filterAndSort(found)
+                    runOnUiThread {
+                        displayedFiles = sorted.toMutableList()
+                        tvPath.text = "${displayedFiles.size} videos"
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
             else -> {
                 val exts = when (cat) {
                     "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx")
@@ -577,13 +669,18 @@ class MainActivity : AppCompatActivity() {
                     "APKs" -> setOf("apk")
                     else -> emptySet()
                 }
-                val found = mutableListOf<File>()
-                scanByExt(root, exts, found, 3)
-                displayedFiles = filterAndSort(found).toMutableList()
                 tvTitle.text = cat
-                tvPath.text = "${displayedFiles.size} items"
                 typeSection.visibility = View.GONE
-                fileAdapter.notifyDataSetChanged()
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    scanByExt(root, exts, found, 3)
+                    val sorted = filterAndSort(found)
+                    runOnUiThread {
+                        displayedFiles = sorted.toMutableList()
+                        tvPath.text = "${displayedFiles.size} items"
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
             }
         }
     }
@@ -1084,13 +1181,25 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 val q = s?.toString()?.trim()?.lowercase() ?: ""
-                searchResults.clear()
-                if (q.length >= 2) {
-                    val found = mutableListOf<File>()
-                    scanByName(Environment.getExternalStorageDirectory(), q, found, 3)
-                    searchResults.addAll(found.take(60))
+                searchRunnable?.let { mainHandler.removeCallbacks(it) }
+                searchRunnable = Runnable {
+                    if (q.length < 2) {
+                        searchResults.clear()
+                        searchAdapter.notifyDataSetChanged()
+                        return@Runnable
+                    }
+                    ioExecutor.execute {
+                        val found = mutableListOf<File>()
+                        scanByName(Environment.getExternalStorageDirectory(), q, found, 3)
+                        val limited = found.take(60)
+                        runOnUiThread {
+                            searchResults.clear()
+                            searchResults.addAll(limited)
+                            searchAdapter.notifyDataSetChanged()
+                        }
+                    }
                 }
-                searchAdapter.notifyDataSetChanged()
+                mainHandler.postDelayed(searchRunnable!!, 300L)
             }
         })
 
@@ -1152,37 +1261,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun performPaste() {
-        clipboardFiles.forEach { src ->
-            val dest = File(currentDir, src.name)
-            src.copyRecursively(dest, overwrite = true)
-            if (isCutMode) src.deleteRecursively()
+        ioExecutor.execute {
+            clipboardFiles.forEach { src ->
+                val dest = File(currentDir, src.name)
+                src.copyRecursively(dest, overwrite = true)
+                if (isCutMode) src.deleteRecursively()
+            }
+            runOnUiThread {
+                clipboardFiles = emptyList()
+                pasteBanner.visibility = View.GONE
+                loadDirectory(currentDir)
+                Toast.makeText(this, "Done!", Toast.LENGTH_SHORT).show()
+            }
         }
-        clipboardFiles = emptyList()
-        pasteBanner.visibility = View.GONE
-        loadDirectory(currentDir)
-        Toast.makeText(this, "Done!", Toast.LENGTH_SHORT).show()
     }
 
     private fun compressSelected() {
         if (selectedFiles.isEmpty()) return
+        val targets = selectedFiles.toList()
         val zipFile = File(currentDir, "Archive_${System.currentTimeMillis()}.zip")
-        try {
-            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
-                selectedFiles.forEach { f ->
-                    if (f.isFile) {
-                        FileInputStream(f).use { fis ->
-                            zos.putNextEntry(ZipEntry(f.name))
-                            fis.copyTo(zos)
-                            zos.closeEntry()
+        ioExecutor.execute {
+            try {
+                ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                    targets.forEach { f ->
+                        if (f.isFile) {
+                            FileInputStream(f).use { fis ->
+                                zos.putNextEntry(ZipEntry(f.name))
+                                fis.copyTo(zos)
+                                zos.closeEntry()
+                            }
                         }
                     }
                 }
+                runOnUiThread {
+                    exitSelectionMode()
+                    loadDirectory(currentDir)
+                    Toast.makeText(this, "Compressed to ${zipFile.name}", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
-            exitSelectionMode()
-            loadDirectory(currentDir)
-            Toast.makeText(this, "Compressed to ${zipFile.name}", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1463,33 +1583,23 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 val ext = file.extension.lowercase(Locale.ROOT)
-                if (ext in listOf("jpg", "jpeg", "png", "webp", "bmp")) {
-                    holder.icon.setImageResource(android.R.drawable.ic_menu_gallery)
-                    ioExecutor.execute {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
-                        if (bmp != null) {
-                            runOnUiThread {
-                                if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
-                            }
-                        }
-                    }
-                } else if (ext in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")) {
-                    holder.icon.setImageResource(android.R.drawable.ic_media_play)
-                    ioExecutor.execute {
-                        val thumb: Bitmap? = try {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                ThumbnailUtils.createVideoThumbnail(file, Size(128, 128), null)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                ThumbnailUtils.createVideoThumbnail(file.absolutePath, MediaStore.Images.Thumbnails.MINI_KIND)
-                            }
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (thumb != null) {
-                            runOnUiThread {
-                                if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(thumb)
+                val isImg = ext in listOf("jpg", "jpeg", "png", "webp", "bmp")
+                val isVid = ext in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
+                if (isImg || isVid) {
+                    holder.icon.setImageResource(
+                        if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery
+                    )
+                    val memKey = getCacheKey(file)
+                    val memBmp = memoryCache.get(memKey)
+                    if (memBmp != null) {
+                        holder.icon.setImageBitmap(memBmp)
+                    } else {
+                        ioExecutor.execute {
+                            val bmp = getCachedThumbnail(file, isVid)
+                            if (bmp != null) {
+                                runOnUiThread {
+                                    if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
+                                }
                             }
                         }
                     }
