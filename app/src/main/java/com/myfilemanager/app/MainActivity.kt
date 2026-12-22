@@ -1,5 +1,6 @@
 package com.myfilemanager.app
 
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -1401,7 +1402,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMiImageViewer(images: List<File>, startIndex: Int) {
-        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen).create()
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             layoutParams = ViewGroup.LayoutParams(
@@ -1423,6 +1424,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pager = ViewPager2(this).apply {
+            offscreenPageLimit = 1
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1495,7 +1497,13 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(bottomBar)
 
-        dialog.setView(root)
+        dialog.setContentView(
+            root,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         dialog.show()
     }
 
@@ -1571,13 +1579,14 @@ class MainActivity : AppCompatActivity() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             gestureDetector.onTouchEvent(event)
             scaleDetector.onTouchEvent(event)
-            parent.requestDisallowInterceptTouchEvent(saveScale > 1.05f)
-            if (event.action == MotionEvent.ACTION_MOVE && saveScale > 1.05f && !scaleDetector.isInProgress) {
+            val isZoomed = saveScale > 1.05f
+            parent?.requestDisallowInterceptTouchEvent(isZoomed)
+            if (event.action == MotionEvent.ACTION_MOVE && isZoomed && !scaleDetector.isInProgress) {
                 matrixZoom.postTranslate(event.x - last.x, event.y - last.y)
                 imageMatrix = matrixZoom
             }
             last.set(event.x, event.y)
-            return true
+            return isZoomed || event.action == MotionEvent.ACTION_DOWN
         }
     }
 
