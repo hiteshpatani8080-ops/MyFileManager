@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PointF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.ThumbnailUtils
 import android.net.Uri
@@ -19,7 +20,11 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextWatcher
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.LruCache
 import android.util.Size
 import android.view.GestureDetector
@@ -669,12 +674,18 @@ class MainActivity : AppCompatActivity() {
                     "APKs" -> setOf("apk")
                     else -> emptySet()
                 }
+                val cameraPath = File(root, "DCIM/Camera").absolutePath
                 tvTitle.text = cat
                 typeSection.visibility = View.GONE
                 ioExecutor.execute {
                     val found = mutableListOf<File>()
                     scanByExt(root, exts, found, 3)
-                    val sorted = filterAndSort(found)
+                    val finalFiles = if (cat == "Videos") {
+                        found.filter { !it.absolutePath.startsWith(cameraPath) }
+                    } else {
+                        found
+                    }
+                    val sorted = filterAndSort(finalFiles)
                     runOnUiThread {
                         displayedFiles = sorted.toMutableList()
                         tvPath.text = "${displayedFiles.size} items"
@@ -1558,11 +1569,30 @@ class MainActivity : AppCompatActivity() {
             val file = displayedFiles[position]
             holder.title.text = file.name
             val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(file.lastModified()))
-            holder.sub.text = if (file.isDirectory) {
+            val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
+
+            if (file.isDirectory) {
                 val count = file.listFiles()?.size ?: 0
-                "$dateStr  |  $count items"
+                val itemWord = if (count == 1) "item" else "items"
+                if (isDownloadDir) {
+                    val rawText = "↓  $dateStr  |  $count $itemWord"
+                    val span = SpannableString(rawText)
+                    span.setSpan(
+                        ForegroundColorSpan(Color.parseColor("#29B6F6")),
+                        0, 1,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    span.setSpan(
+                        StyleSpan(Typeface.BOLD),
+                        0, 1,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    holder.sub.text = span
+                } else {
+                    holder.sub.text = "$dateStr  |  $count $itemWord"
+                }
             } else {
-                "$dateStr  |  ${android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())}"
+                holder.sub.text = "$dateStr  |  ${android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())}"
             }
 
             holder.icon.clearColorFilter()
