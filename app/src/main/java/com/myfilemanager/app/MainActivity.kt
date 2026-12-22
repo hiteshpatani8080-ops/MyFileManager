@@ -11,6 +11,7 @@ import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.media.ThumbnailUtils
 import android.net.Uri
@@ -36,15 +37,19 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -68,6 +73,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
@@ -83,10 +89,13 @@ class MainActivity : AppCompatActivity() {
     private var displayedFiles: MutableList<File> = mutableListOf()
     private val selectedFiles: MutableSet<File> = mutableSetOf()
     private var isSelectionMode = false
+    private var isCategoryView = false
     private var activeTab = "storage"
 
     private var clipboardFiles: List<File> = emptyList()
     private var isCutMode = false
+
+    private val allVideoExts = setOf("mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "ts", "m4v")
 
     private var isGridView: Boolean
         get() = prefs.getBoolean("is_grid_view", false)
@@ -123,6 +132,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var topBarNormal: LinearLayout
+    private lateinit var btnBack: TextView
     private lateinit var topBarSelection: LinearLayout
     private lateinit var tvSelectionCount: TextView
     private lateinit var tvTitle: TextView
@@ -201,7 +211,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun getExtBadgeColor(ext: String): Int {
         return when (ext.lowercase(Locale.ROOT)) {
-            "mp4", "mkv", "avi", "mov", "3gp", "webm" -> Color.parseColor("#00ACC1")
+            "mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "ts", "m4v" -> Color.parseColor("#00ACC1")
             "gif" -> Color.parseColor("#AB47BC")
             "jpg", "jpeg", "png", "webp", "bmp" -> Color.parseColor("#43A047")
             "mp3", "wav", "m4a", "flac", "ogg", "aac" -> Color.parseColor("#EC407A")
@@ -216,6 +226,19 @@ class MainActivity : AppCompatActivity() {
         val raw = "${file.absolutePath}_${file.lastModified()}_${file.length()}"
         val md = MessageDigest.getInstance("MD5")
         return md.digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun getApkIcon(file: File): Drawable? {
+        return try {
+            val pm = packageManager
+            val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, 0) ?: return null
+            val appInfo = pkgInfo.applicationInfo ?: return null
+            appInfo.sourceDir = file.absolutePath
+            appInfo.publicSourceDir = file.absolutePath
+            pm.getApplicationIcon(appInfo)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun getCachedThumbnail(file: File, isVideo: Boolean): Bitmap? {
@@ -280,7 +303,15 @@ class MainActivity : AppCompatActivity() {
         topBarNormal = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(12), dp(8))
+            setPadding(dp(12), dp(14), dp(12), dp(8))
+        }
+        btnBack = TextView(this).apply {
+            text = "←"
+            textSize = 22f
+            setTextColor(textPrimary())
+            setPadding(dp(4), dp(6), dp(14), dp(6))
+            visibility = View.GONE
+            setOnClickListener { onBackPressed() }
         }
         val titleBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -300,6 +331,7 @@ class MainActivity : AppCompatActivity() {
         }
         titleBox.addView(tvTitle)
         titleBox.addView(tvPath)
+        topBarNormal.addView(btnBack)
         topBarNormal.addView(titleBox)
 
         topBarNormal.addView(createIconBtn("🔍") { showMiSearchScreen() })
@@ -463,13 +495,19 @@ class MainActivity : AppCompatActivity() {
         }
         bottomNavBar.addView(createBottomTab("🕒", "Recent") {
             activeTab = "recent"
+            isCategoryView = false
             typeSection.visibility = View.GONE
+            btnBack.visibility = View.VISIBLE
             tvTitle.text = "Recent"
+            displayedFiles.clear()
+            fileAdapter.notifyDataSetChanged()
             loadRecentFiles()
         })
         bottomNavBar.addView(createBottomTab("📁", "Storage") {
             activeTab = "storage"
+            isCategoryView = false
             typeSection.visibility = View.VISIBLE
+            btnBack.visibility = View.GONE
             tvTitle.text = "Storage"
             loadDirectory(Environment.getExternalStorageDirectory())
         })
@@ -606,12 +644,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadDirectory(dir: File) {
         currentDir = dir
+        isCategoryView = false
         tvPath.text = dir.absolutePath
-        typeSection.visibility = if (dir == Environment.getExternalStorageDirectory() && activeTab == "storage") {
-            View.VISIBLE
-        } else {
-            View.GONE
+        val isRoot = dir == Environment.getExternalStorageDirectory() && activeTab == "storage"
+        typeSection.visibility = if (isRoot) View.VISIBLE else View.GONE
+        btnBack.visibility = if (isRoot) View.GONE else View.VISIBLE
+        if (!isSelectionMode) {
+            bottomNavBar.visibility = View.VISIBLE
         }
+        // Clear old items immediately so switching from category to storage doesn't flash old files
+        displayedFiles.clear()
+        fileAdapter.notifyDataSetChanged()
+
         ioExecutor.execute {
             val list = dir.listFiles()?.toList() ?: emptyList()
             val sorted = filterAndSort(list)
@@ -640,24 +684,41 @@ class MainActivity : AppCompatActivity() {
             openVault()
             return
         }
+        val root = Environment.getExternalStorageDirectory()
+        if (cat == "Downloads") {
+            tvTitle.text = "Downloads"
+            loadDirectory(File(root, "Download"))
+            return
+        }
+        if (cat == "Camera") {
+            tvTitle.text = "Camera"
+            loadDirectory(File(root, "DCIM/Camera"))
+            return
+        }
+
+        // Entering a virtual category view
+        isCategoryView = true
+        typeSection.visibility = View.GONE
+        btnBack.visibility = View.VISIBLE
+        bottomNavBar.visibility = View.GONE
+        displayedFiles.clear()
+        fileAdapter.notifyDataSetChanged()
+
         if (cat == "Favourites") {
             val favs = prefs.getStringSet("favourites", emptySet()) ?: emptySet()
             displayedFiles = favs.map { File(it) }.filter { it.exists() }.toMutableList()
             tvTitle.text = "Favourites"
             tvPath.text = "${displayedFiles.size} items"
-            typeSection.visibility = View.GONE
             fileAdapter.notifyDataSetChanged()
             return
         }
-        val root = Environment.getExternalStorageDirectory()
+
         when (cat) {
-            "Downloads" -> loadDirectory(File(root, "Download"))
             "Screenshots" -> {
                 val dcimScreenshots = File(root, "DCIM/Screenshots")
                 val picScreenshots = File(root, "Pictures/Screenshots")
                 val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
                 tvTitle.text = "Screenshots"
-                typeSection.visibility = View.GONE
                 ioExecutor.execute {
                     val target = if (dcimScreenshots.exists()) dcimScreenshots else picScreenshots
                     val found = target.listFiles()?.filter {
@@ -671,18 +732,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            "Camera" -> {
-                tvTitle.text = "Camera"
-                loadDirectory(File(root, "DCIM/Camera"))
-            }
             "Recorder" -> {
                 val cameraDir = File(root, "DCIM/Camera")
-                val videoExts = setOf("mp4", "mkv", "3gp", "mov", "webm")
                 tvTitle.text = "Camera Videos"
-                typeSection.visibility = View.GONE
                 ioExecutor.execute {
                     val found = cameraDir.listFiles()?.filter {
-                        it.isFile && videoExts.contains(it.extension.lowercase(Locale.ROOT))
+                        it.isFile && allVideoExts.contains(it.extension.lowercase(Locale.ROOT))
                     } ?: emptyList()
                     val sorted = filterAndSort(found)
                     runOnUiThread {
@@ -696,7 +751,7 @@ class MainActivity : AppCompatActivity() {
                 val exts = when (cat) {
                     "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx")
                     "Images" -> setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-                    "Videos" -> setOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
+                    "Videos" -> allVideoExts
                     "Music" -> setOf("mp3", "wav", "m4a", "flac", "ogg", "aac")
                     "Archives" -> setOf("zip", "rar", "7z", "tar", "gz")
                     "APKs" -> setOf("apk")
@@ -706,7 +761,6 @@ class MainActivity : AppCompatActivity() {
                 val dcimScreenPath = File(root, "DCIM/Screenshots").absolutePath
                 val picScreenPath = File(root, "Pictures/Screenshots").absolutePath
                 tvTitle.text = cat
-                typeSection.visibility = View.GONE
                 ioExecutor.execute {
                     val found = mutableListOf<File>()
                     scanByExt(root, exts, found, 3)
@@ -778,7 +832,7 @@ class MainActivity : AppCompatActivity() {
         topBarSelection.visibility = View.GONE
         topBarNormal.visibility = View.VISIBLE
         bottomActionBar.visibility = View.GONE
-        bottomNavBar.visibility = View.VISIBLE
+        bottomNavBar.visibility = if (isCategoryView) View.GONE else View.VISIBLE
         fileAdapter.notifyDataSetChanged()
     }
 
@@ -1367,6 +1421,175 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openVideoExternal(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "video/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(Intent.createChooser(intent, "Open with"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showMiVideoPlayer(file: File) {
+        val dialog = Dialog(this)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1A1A22"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+            clipToOutline = true
+            setPadding(0, 0, 0, dp(10))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(10), dp(8))
+        }
+        val tvName = TextView(this).apply {
+            text = "⋮⋮  ${file.name}"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(2), dp(6), dp(2))
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(tvName)
+        header.addView(btnClose)
+        card.addView(header)
+
+        val videoContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(200)
+            )
+        }
+        val videoView = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        }
+        val mediaController = MediaController(this)
+        mediaController.setAnchorView(videoContainer)
+        videoView.setMediaController(mediaController)
+        videoView.setVideoPath(file.absolutePath)
+        videoView.setOnPreparedListener { mp ->
+            mp.isLooping = false
+            videoView.start()
+        }
+        videoView.setOnErrorListener { _, _, _ ->
+            Toast.makeText(this, "Codec unsupported in mini player, opening external...", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+            openVideoExternal(file)
+            true
+        }
+        videoContainer.addView(videoView)
+        card.addView(videoContainer)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(4))
+        }
+        val btnExternal = TextView(this).apply {
+            text = "Open with  (MX Player / VLC / Other)"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2196F3"))
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                dialog.dismiss()
+                openVideoExternal(file)
+            }
+        }
+        btnRow.addView(btnExternal)
+        card.addView(btnRow)
+
+        dialog.setContentView(card)
+        val screenWidth = (resources.displayMetrics.widthPixels * 0.88).toInt()
+        dialog.window?.apply {
+            setLayout(screenWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+        }
+
+        // Allow dragging the mini player from anywhere (header, video area, or card)
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var isDragging = false
+
+        val dragTouchListener = View.OnTouchListener { view, event ->
+            val win = dialog.window ?: return@OnTouchListener false
+            val params = win.attributes
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - initialTouchX
+                    val dy = event.rawY - initialTouchY
+                    if (abs(dx) > 10 || abs(dy) > 10) {
+                        isDragging = true
+                        params.x = initialX + dx.toInt()
+                        params.y = initialY + dy.toInt()
+                        win.attributes = params
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging && view == videoContainer) {
+                        if (mediaController.isShowing) mediaController.hide() else mediaController.show()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        header.setOnTouchListener(dragTouchListener)
+        videoContainer.setOnTouchListener(dragTouchListener)
+        card.setOnTouchListener(dragTouchListener)
+
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.show()
+    }
+
     private fun openFile(file: File) {
         if (file.isDirectory) {
             loadDirectory(file)
@@ -1381,10 +1604,13 @@ class MainActivity : AppCompatActivity() {
             showMiImageViewer(images, startIndex)
             return
         }
+        if (ext in allVideoExts) {
+            showMiVideoPlayer(file)
+            return
+        }
         try {
             val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
             val mime = when (ext) {
-                "mp4", "mkv", "avi", "mov", "3gp", "webm" -> "video/*"
                 "mp3", "wav", "m4a", "flac", "ogg", "aac" -> "audio/*"
                 "pdf" -> "application/pdf"
                 "apk" -> "application/vnd.android.package-archive"
@@ -1518,12 +1744,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val root = Environment.getExternalStorageDirectory()
-        if (currentDir != root && currentDir != vaultDir && currentDir.parentFile != null) {
-            loadDirectory(currentDir.parentFile!!)
-        } else if (currentDir == vaultDir || activeTab != "storage") {
+        if (isCategoryView || currentDir == vaultDir || activeTab != "storage") {
+            isCategoryView = false
             activeTab = "storage"
             tvTitle.text = "Storage"
             loadDirectory(root)
+        } else if (currentDir != root && currentDir.parentFile != null) {
+            loadDirectory(currentDir.parentFile!!)
         } else {
             super.onBackPressed()
         }
@@ -1734,7 +1961,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 val isImg = extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
-                val isVid = extLower in listOf("mp4", "mkv", "avi", "mov", "3gp", "webm")
+                val isVid = extLower in allVideoExts
                 if (isImg || isVid) {
                     holder.icon.setImageResource(
                         if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery
@@ -1749,6 +1976,18 @@ class MainActivity : AppCompatActivity() {
                             if (bmp != null) {
                                 runOnUiThread {
                                     if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
+                                }
+                            }
+                        }
+                    }
+                } else if (extLower == "apk") {
+                    holder.icon.setImageResource(R.drawable.ic_cat_apks)
+                    ioExecutor.execute {
+                        val apkDrawable = getApkIcon(file)
+                        if (apkDrawable != null) {
+                            runOnUiThread {
+                                if (holder.icon.tag == file.absolutePath) {
+                                    holder.icon.setImageDrawable(apkDrawable)
                                 }
                             }
                         }
