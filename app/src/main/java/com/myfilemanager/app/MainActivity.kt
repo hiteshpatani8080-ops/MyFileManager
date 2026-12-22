@@ -894,6 +894,7 @@ class MainActivity : AppCompatActivity() {
             }
             val sorted = filterAndSort(list)
             runOnUiThread {
+                if (currentDir != dir) return@runOnUiThread
                 folderCountCache.clear()
                 folderCountCache.putAll(counts)
                 displayedFiles = sorted.toMutableList()
@@ -929,11 +930,6 @@ class MainActivity : AppCompatActivity() {
             loadDirectory(File(root, "Download"))
             return
         }
-        if (cat == "Camera") {
-            tvTitle.text = "Camera"
-            loadDirectory(File(root, "DCIM/Camera"))
-            return
-        }
 
         isCategoryView = true
         activeCategoryName = cat
@@ -961,6 +957,35 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (cat) {
+            "Camera" -> {
+                val cameraDirs = listOf(File(root, "DCIM/Camera"), File(root, "DCIM"))
+                val cameraPhotoExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+                val cameraPrefixes = listOf("IMG_", "PXL_", "MVIMG_")
+                tvTitle.text = "Camera"
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    cameraDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            val isCameraPhoto = f.isFile &&
+                                ext in cameraPhotoExts &&
+                                (dir.name.equals("Camera", ignoreCase = true) ||
+                                    cameraPrefixes.any { f.name.startsWith(it, ignoreCase = true) }) &&
+                                !f.name.startsWith("Screenshot", ignoreCase = true)
+                            if (isCameraPhoto) found.add(f)
+                        }
+                    }
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
+                    runOnUiThread {
+                        if (activeCategoryName != "Camera") return@runOnUiThread
+                        allCategoryFiles = sorted
+                        displayedFiles = sorted.toMutableList()
+                        tvPath.text = "${displayedFiles.size} photos"
+                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
             "Screenshots" -> {
                 val dcimScreenshots = File(root, "DCIM/Screenshots")
                 val picScreenshots = File(root, "Pictures/Screenshots")
@@ -973,6 +998,7 @@ class MainActivity : AppCompatActivity() {
                     } ?: emptyList()
                     val sorted = filterAndSort(found)
                     runOnUiThread {
+                        if (activeCategoryName != "Screenshots") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
                         tvPath.text = "${displayedFiles.size} screenshots"
@@ -982,14 +1008,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "Recorder" -> {
-                val cameraDir = File(root, "DCIM/Camera")
+                val cameraDirs = listOf(
+                    File(root, "DCIM/Camera"),
+                    File(root, "DCIM"),
+                    File(root, "Movies/Camera")
+                )
+                val cameraVideoPrefixes = listOf("VID_", "PXL_", "MVI_")
                 tvTitle.text = "Camera Videos"
                 ioExecutor.execute {
-                    val found = cameraDir.listFiles()?.filter {
-                        it.isFile && allVideoExts.contains(it.extension.lowercase(Locale.ROOT))
-                    } ?: emptyList()
-                    val sorted = filterAndSort(found)
+                    val found = mutableListOf<File>()
+                    cameraDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            val isCameraVideo = f.isFile &&
+                                ext in allVideoExts &&
+                                !f.name.startsWith("Screenrecorder", ignoreCase = true) &&
+                                (dir.name.equals("Camera", ignoreCase = true) ||
+                                    cameraVideoPrefixes.any { f.name.startsWith(it, ignoreCase = true) })
+                            if (isCameraVideo) found.add(f)
+                        }
+                    }
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
+                        if (activeCategoryName != "Recorder") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
                         tvPath.text = "${displayedFiles.size} videos"
@@ -1009,14 +1050,26 @@ class MainActivity : AppCompatActivity() {
                     else -> emptySet()
                 }
                 val cameraPath = File(root, "DCIM/Camera").absolutePath
+                val moviesCameraPath = File(root, "Movies/Camera").absolutePath
+                val dcimScreenRecPath = File(root, "DCIM/ScreenRecorder").absolutePath
+                val moviesScreenRecPath = File(root, "Movies/ScreenRecorder").absolutePath
                 val dcimScreenPath = File(root, "DCIM/Screenshots").absolutePath
                 val picScreenPath = File(root, "Pictures/Screenshots").absolutePath
+                val scanDepth = if (cat == "Videos") 4 else 3
                 tvTitle.text = cat
                 ioExecutor.execute {
                     val found = mutableListOf<File>()
-                    scanByExt(root, exts, found, 3)
+                    scanByExt(root, exts, found, scanDepth)
                     val finalFiles = when (cat) {
-                        "Videos" -> found.filter { !it.absolutePath.startsWith(cameraPath) }
+                        "Videos" -> found.filter { file ->
+                            val p = file.absolutePath
+                            !p.startsWith(cameraPath) &&
+                                !p.startsWith(moviesCameraPath) &&
+                                !p.startsWith(dcimScreenRecPath) &&
+                                !p.startsWith(moviesScreenRecPath) &&
+                                !file.name.startsWith("Screenrecorder", ignoreCase = true) &&
+                                !file.name.startsWith("VID_", ignoreCase = true)
+                        }
                         "Images" -> found.filter {
                             !it.absolutePath.startsWith(dcimScreenPath) &&
                                 !it.absolutePath.startsWith(picScreenPath) &&
@@ -1024,8 +1077,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         else -> found
                     }
-                    val sorted = filterAndSort(finalFiles)
+                    val sorted = filterAndSort(finalFiles.distinctBy { it.absolutePath })
                     runOnUiThread {
+                        if (activeCategoryName != cat) return@runOnUiThread
                         allCategoryFiles = sorted
                         if (cat == "Docs") {
                             applyDocTabFilter()
