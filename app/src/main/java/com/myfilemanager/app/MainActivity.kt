@@ -1433,7 +1433,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#9E9E9E"))
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            singleLine = true
+            setSingleLine(true)
+            maxLines = 1
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1F1F1F"))
                 cornerRadius = dp(24).toFloat()
@@ -1708,6 +1709,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(tvPathPicker)
 
         val folders = mutableListOf<File>()
+        lateinit var refreshFolders: () -> Unit
         val adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
                 val tv = TextView(this@MainActivity).apply {
@@ -1733,7 +1735,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun refreshFolders() {
+        refreshFolders = {
             tvPathPicker.text = browsedDir.absolutePath
             folders.clear()
             val list = browsedDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase(Locale.ROOT) }
@@ -1889,7 +1891,6 @@ class MainActivity : AppCompatActivity() {
                         dst = File(targetDir, newName)
                     }
                     if (copyRecursive(src, dst)) {
-                        // Strict rule: Copy me source delete nahi hoga; sirf Move me hoga
                         if (isMove && !sameLocation && dst.exists()) {
                             src.deleteRecursively()
                         }
@@ -2420,7 +2421,7 @@ class MainActivity : AppCompatActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(Intent.createChooser(editIntent, "Edit with"))
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 Toast.makeText(this, "No editor app found", Toast.LENGTH_SHORT).show()
             }
         })
