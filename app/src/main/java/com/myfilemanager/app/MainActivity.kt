@@ -137,6 +137,27 @@ class MainActivity : AppCompatActivity() {
         get() = prefs.getBoolean("is_grid_view", false)
         set(v) = prefs.edit().putBoolean("is_grid_view", v).apply()
 
+    private fun currentViewScopeKey(): String {
+        val root = Environment.getExternalStorageDirectory()
+        return when {
+            isCategoryView && activeCategoryName != null ->
+                "cat_${activeCategoryName!!.lowercase(Locale.ROOT)}"
+            activeTab == "recent" -> "tab_recent"
+            currentDir == vaultDir -> "vault"
+            currentDir == root -> "storage_root"
+            else -> "dir_${getCacheKey(currentDir)}"
+        }
+    }
+
+    private fun isGridForCurrentScope(): Boolean {
+        val key = "grid_${currentViewScopeKey()}"
+        return if (prefs.contains(key)) prefs.getBoolean(key, false) else isGridView
+    }
+
+    private fun setGridForCurrentScope(grid: Boolean) {
+        prefs.edit().putBoolean("grid_${currentViewScopeKey()}", grid).apply()
+    }
+
     private var sortField: String
         get() = prefs.getString("sort_field", "name") ?: "name"
         set(v) = prefs.edit().putString("sort_field", v).apply()
@@ -171,6 +192,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBack: TextView
     private lateinit var topBarSelection: LinearLayout
     private lateinit var tvSelectionCount: TextView
+    private lateinit var btnSelectAllPill: TextView
     private lateinit var tvTitle: TextView
     private lateinit var tvPath: TextView
     private lateinit var typeSection: LinearLayout
@@ -791,20 +813,28 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 leftMargin = dp(8)
+                rightMargin = dp(8)
             }
         }
-        val btnSelectAll = createIconBtn("☑") {
-            if (selectedFiles.size == displayedFiles.size) {
-                selectedFiles.clear()
-            } else {
-                selectedFiles.addAll(displayedFiles)
+        btnSelectAllPill = TextView(this).apply {
+            text = "Select all"
+            textSize = 12f
+            paint.isFakeBoldText = true
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener {
+                if (displayedFiles.isNotEmpty() && selectedFiles.size == displayedFiles.size) {
+                    selectedFiles.clear()
+                } else {
+                    selectedFiles.clear()
+                    selectedFiles.addAll(displayedFiles)
+                }
+                updateSelectionUI()
+                fileAdapter.notifyDataSetChanged()
             }
-            updateSelectionUI()
-            fileAdapter.notifyDataSetChanged()
         }
         topBarSelection.addView(btnCloseSel)
         topBarSelection.addView(tvSelectionCount)
-        topBarSelection.addView(btnSelectAll)
+        topBarSelection.addView(btnSelectAllPill)
 
         rootContainer.addView(topBarNormal)
         rootContainer.addView(topBarSelection)
@@ -1153,7 +1183,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateRecyclerLayoutManager() {
-        recyclerView.layoutManager = if (isGridView) {
+        val grid = isGridForCurrentScope()
+        recyclerView.layoutManager = if (grid) {
             GridLayoutManager(this, 3)
         } else {
             LinearLayoutManager(this)
@@ -1164,6 +1195,7 @@ class MainActivity : AppCompatActivity() {
         currentDir = dir
         isCategoryView = false
         activeCategoryName = null
+        updateRecyclerLayoutManager()
         docTabsScroll.visibility = View.GONE
         tvEmptyState.visibility = View.GONE
         tvPath.text = dir.absolutePath
@@ -1195,6 +1227,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadRecentFiles() {
+        updateRecyclerLayoutManager()
         tvEmptyState.visibility = View.GONE
         tvPath.text = "Recent files"
         ioExecutor.execute {
@@ -1223,6 +1256,7 @@ class MainActivity : AppCompatActivity() {
 
         isCategoryView = true
         activeCategoryName = cat
+        updateRecyclerLayoutManager()
         typeSection.visibility = View.GONE
         btnBack.visibility = View.VISIBLE
         bottomNavBar.visibility = View.GONE
@@ -1473,6 +1507,14 @@ class MainActivity : AppCompatActivity() {
         bottomNavBar.visibility = View.GONE
         bottomActionBar.visibility = View.VISIBLE
         tvSelectionCount.text = "${formatItemCount(selectedFiles.size)} selected"
+
+        val allSelected = displayedFiles.isNotEmpty() && selectedFiles.size == displayedFiles.size
+        btnSelectAllPill.setTextColor(if (allSelected) Color.WHITE else textPrimary())
+        btnSelectAllPill.background = GradientDrawable().apply {
+            setColor(if (allSelected) Color.parseColor("#2196F3") else Color.parseColor("#262632"))
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), if (allSelected) Color.parseColor("#2196F3") else Color.parseColor("#33FFFFFF"))
+        }
     }
 
     private fun showSelectionMorePopup(anchor: View) {
@@ -1616,10 +1658,12 @@ class MainActivity : AppCompatActivity() {
         container.addView(header)
 
         container.addView(sheetSectionTitle("View"))
-        container.addView(sheetOptionRow("Layout: ${if (isGridView) "Grid" else "List"}", true) {
-            isGridView = !isGridView
+        val currentGrid = isGridForCurrentScope()
+        container.addView(sheetOptionRow("Layout: ${if (currentGrid) "Grid" else "List"}", currentGrid) {
+            setGridForCurrentScope(!currentGrid)
             updateRecyclerLayoutManager()
-            fileAdapter.notifyDataSetChanged()
+            recyclerView.recycledViewPool.clear()
+            recyclerView.adapter = fileAdapter
             sheet.dismiss()
         })
 
@@ -1827,6 +1871,7 @@ class MainActivity : AppCompatActivity() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                         super.onAuthenticationSucceeded(result)
                         loadDirectory(vaultDir)
+                        updateRecyclerLayoutManager()
                         tvTitle.text = "Private Vault"
                     }
 
@@ -1864,6 +1909,7 @@ class MainActivity : AppCompatActivity() {
                     if (entered.length >= 4) {
                         vaultPin = entered
                         loadDirectory(vaultDir)
+                        updateRecyclerLayoutManager()
                         tvTitle.text = "Private Vault"
                     } else {
                         Toast.makeText(this, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
@@ -1871,6 +1917,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     if (entered == savedPin) {
                         loadDirectory(vaultDir)
+                        updateRecyclerLayoutManager()
                         tvTitle.text = "Private Vault"
                     } else {
                         Toast.makeText(this, "Wrong Vault PIN", Toast.LENGTH_SHORT).show()
@@ -3482,19 +3529,23 @@ class MainActivity : AppCompatActivity() {
             val check: TextView
         ) : RecyclerView.ViewHolder(root)
 
+        override fun getItemViewType(position: Int): Int = if (isGridForCurrentScope()) 1 else 0
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val grid = viewType == 1
             val row = LinearLayout(this@MainActivity).apply {
-                orientation = if (isGridView) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                orientation = if (grid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                gravity = if (grid) Gravity.CENTER_HORIZONTAL else Gravity.CENTER_VERTICAL
+                setPadding(dp(if (grid) 6 else 12), dp(if (grid) 8 else 10), dp(if (grid) 6 else 12), dp(if (grid) 8 else 10))
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
+            val thumbSize = dp(if (grid) 76 else 46)
             val thumbWrap = FrameLayout(this@MainActivity).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
-                    if (!isGridView) rightMargin = dp(14)
+                layoutParams = LinearLayout.LayoutParams(thumbSize, thumbSize).apply {
+                    if (!grid) rightMargin = dp(14)
                 }
             }
             val iv = ImageView(this@MainActivity).apply {
@@ -3515,46 +3566,77 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.BOTTOM or Gravity.END
                 ).apply {
-                    bottomMargin = dp(1)
-                    rightMargin = dp(1)
+                    bottomMargin = dp(2)
+                    rightMargin = dp(2)
+                }
+                visibility = View.GONE
+            }
+            val tvGridCheck = TextView(this@MainActivity).apply {
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+                layoutParams = FrameLayout.LayoutParams(
+                    dp(24),
+                    dp(24),
+                    Gravity.TOP or Gravity.END
+                ).apply {
+                    topMargin = dp(3)
+                    rightMargin = dp(3)
                 }
                 visibility = View.GONE
             }
             thumbWrap.addView(iv)
             thumbWrap.addView(tvBadge)
+            if (grid) thumbWrap.addView(tvGridCheck)
 
             val textBox = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = if (isGridView) LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ) else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                gravity = if (grid) Gravity.CENTER_HORIZONTAL else Gravity.START or Gravity.CENTER_VERTICAL
+                layoutParams = if (grid) {
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                } else {
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
             }
             val tvName = TextView(this@MainActivity).apply {
-                textSize = 15f
+                textSize = if (grid) 12f else 15f
                 setTextColor(textPrimary())
                 maxLines = 1
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                if (grid) gravity = Gravity.CENTER
             }
             val tvSub = TextView(this@MainActivity).apply {
-                textSize = 12f
+                textSize = if (grid) 10f else 12f
                 setTextColor(textSecondary())
                 maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                if (grid) gravity = Gravity.CENTER
             }
             textBox.addView(tvName)
             textBox.addView(tvSub)
-            val tvCheck = TextView(this@MainActivity).apply {
+
+            val tvListCheck = TextView(this@MainActivity).apply {
                 textSize = 18f
-                setPadding(dp(8), 0, dp(4), 0)
+                gravity = Gravity.CENTER
+                minWidth = dp(36)
+                setPadding(dp(8), 0, dp(6), 0)
             }
+
             row.addView(thumbWrap)
             row.addView(textBox)
-            row.addView(tvCheck)
-            return VH(row, iv, tvBadge, tvName, tvSub, tvCheck)
+            if (!grid) row.addView(tvListCheck)
+
+            return VH(row, iv, tvBadge, tvName, tvSub, if (grid) tvGridCheck else tvListCheck)
         }
 
         override fun getItemCount() = displayedFiles.size
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val file = displayedFiles[position]
+            val grid = holder.itemViewType == 1
             holder.title.text = file.name
             val dateStr = dateFormatter.format(Date(file.lastModified()))
             val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
@@ -3565,9 +3647,9 @@ class MainActivity : AppCompatActivity() {
                 holder.badge.visibility = View.GONE
                 val count = folderCountCache[file.absolutePath] ?: 0
                 val itemCountStr = formatItemCount(count)
-                val baseSubText = "$dateStr  |  $itemCountStr"
+                val baseSubText = if (grid) itemCountStr else "$dateStr  |  $itemCountStr"
                 holder.sub.text = applyFavSubtitle(file, baseSubText)
-                if (isDownloadDir) {
+                if (!grid && isDownloadDir) {
                     holder.sub.compoundDrawablePadding = dp(6)
                     holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         R.drawable.ic_download_badge, 0, 0, 0
@@ -3587,10 +3669,12 @@ class MainActivity : AppCompatActivity() {
                         cornerRadius = dp(4).toFloat()
                     }
                     holder.badge.visibility = View.VISIBLE
-                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $extUpper  |  $sizeStr")
+                    val baseSub = if (grid) sizeStr else "$dateStr  |  $extUpper  |  $sizeStr"
+                    holder.sub.text = applyFavSubtitle(file, baseSub)
                 } else {
                     holder.badge.visibility = View.GONE
-                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $sizeStr")
+                    val baseSub = if (grid) sizeStr else "$dateStr  |  $sizeStr"
+                    holder.sub.text = applyFavSubtitle(file, baseSub)
                 }
             }
 
@@ -3773,12 +3857,30 @@ class MainActivity : AppCompatActivity() {
 
             if (isSelectionMode) {
                 val checked = selectedFiles.contains(file)
-                holder.check.text = if (checked) "☑" else "○"
-                holder.check.setTextColor(if (checked) Color.parseColor("#2196F3") else textSecondary())
+                holder.check.text = if (checked) "✓" else "○"
+                holder.check.setTextColor(if (checked) Color.WHITE else Color.parseColor("#D0D0D8"))
+                holder.check.background = if (grid) {
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (checked) Color.parseColor("#2196F3") else Color.parseColor("#99000000"))
+                        setStroke(dp(1), if (checked) Color.parseColor("#2196F3") else Color.WHITE)
+                    }
+                } else {
+                    null
+                }
+                if (!grid) {
+                    holder.check.setTextColor(if (checked) Color.parseColor("#2196F3") else textSecondary())
+                }
                 holder.check.visibility = View.VISIBLE
             } else {
-                holder.check.text = if (file.isDirectory) "›" else ""
-                holder.check.setTextColor(textSecondary())
+                holder.check.background = null
+                if (grid) {
+                    holder.check.visibility = View.GONE
+                } else {
+                    holder.check.text = if (file.isDirectory) "›" else ""
+                    holder.check.setTextColor(textSecondary())
+                    holder.check.visibility = if (file.isDirectory) View.VISIBLE else View.INVISIBLE
+                }
             }
 
             holder.root.setOnClickListener {
