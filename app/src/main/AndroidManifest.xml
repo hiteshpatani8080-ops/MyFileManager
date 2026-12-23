@@ -9,8 +9,11 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- Wallpaper Permissions -->
+    <!-- Wallpaper & System Settings Permissions -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- Live Wallpaper Feature -->
     <uses-feature
