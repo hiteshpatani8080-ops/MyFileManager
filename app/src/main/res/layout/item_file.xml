@@ -6,10 +6,13 @@
     android:layout_height="wrap_content"
     android:layout_marginVertical="3dp"
     android:background="@color/bg_card"
+    android:clipToPadding="false"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="10dp">
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="10dp">
 
     <!-- Selection Checkbox (Multi-select mode me dikhega) -->
     <CheckBox
@@ -53,20 +56,15 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
+            android:drawablePadding="6dp"
+            android:gravity="center_vertical"
             android:singleLine="true"
             android:text="12 items • 21 Dec 2026"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Right Arrow (Folders ke liye) -->
+    <!-- Right Chevron (Folders ke liye) -->
     <ImageView
         android:id="@+id/ivArrow"
         android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:layout_marginStart="6dp"
-        android:contentDescription="Open"
-        android:src="@android:drawable/ic_media_play"
-        app:tint="@color/text_secondary" />
-
-</LinearLayout>
