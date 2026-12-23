@@ -1,6 +1,8 @@
 package com.myfilemanager.app
 
 import android.app.Dialog
+import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -435,6 +437,63 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return bmp
+    }
+
+    private fun setImageWallpaper(file: File) {
+        val options = arrayOf("Home screen", "Lock screen", "Both")
+        AlertDialog.Builder(this)
+            .setTitle("Set as wallpaper")
+            .setItems(options) { _, which ->
+                ioExecutor.execute {
+                    try {
+                        val wm = WallpaperManager.getInstance(this)
+                        val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        if (bmp == null) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Could not decode image", Toast.LENGTH_SHORT).show()
+                            }
+                            return@execute
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            val flags = when (which) {
+                                0 -> WallpaperManager.FLAG_SYSTEM
+                                1 -> WallpaperManager.FLAG_LOCK
+                                else -> WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
+                            }
+                            wm.setBitmap(bmp, null, true, flags)
+                        } else {
+                            wm.setBitmap(bmp)
+                        }
+                        runOnUiThread {
+                            Toast.makeText(this, "Wallpaper updated", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Wallpaper failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun setVideoWallpaper(file: File) {
+        prefs.edit().putString("video_wallpaper_path", file.absolutePath).apply()
+        try {
+            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                putExtra(
+                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                    ComponentName(this@MainActivity, VideoWallpaperService::class.java)
+                )
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+            } catch (e: Exception) {
+                Toast.makeText(this, "Cannot open wallpaper picker: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun buildUI() {
@@ -2330,20 +2389,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openVideoExternal(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "video/*")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(Intent.createChooser(intent, "Open with"))
-        } catch (e: Exception) {
-            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-
     private fun showMiVideoPlayer(file: File) {
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -2380,6 +2425,28 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+
+        val btnWallpaper = TextView(this).apply {
+            text = "WP"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#88000000"))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                topMargin = dp(6)
+                leftMargin = dp(6)
+            }
+        }
+        overlay.addView(btnWallpaper)
 
         val btnClose = TextView(this).apply {
             text = "✕"
@@ -2538,6 +2605,10 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        btnWallpaper.setOnClickListener {
+            cleanupAndDismiss()
+            setVideoWallpaper(file)
+        }
         btnClose.setOnClickListener { cleanupAndDismiss() }
         dialog.setOnDismissListener {
             hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2727,6 +2798,9 @@ class MainActivity : AppCompatActivity() {
             selectedFiles.clear()
             selectedFiles.add(f)
             shareSelected()
+        })
+        bottomBar.addView(createActionBtn("🖼", "Wallpaper", Color.WHITE) {
+            setImageWallpaper(images[pager.currentItem])
         })
         bottomBar.addView(createActionBtn("✏️", "Edit", Color.WHITE) {
             val f = images[pager.currentItem]
