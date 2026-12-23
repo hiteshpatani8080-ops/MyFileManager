@@ -1565,7 +1565,7 @@ class MainActivity : AppCompatActivity() {
             }
             val sorted = filterAndSort(list)
             runOnUiThread {
-                if (currentDir != dir) return@runOnUiThread
+                if (isFinishing || isDestroyed || currentDir != dir) return@runOnUiThread
                 folderCountCache.clear()
                 folderCountCache.putAll(counts)
                 displayedFiles = sorted.toMutableList()
@@ -1584,6 +1584,7 @@ class MainActivity : AppCompatActivity() {
             scanQuick(Environment.getExternalStorageDirectory(), result, 2)
             val recent = result.sortedByDescending { it.lastModified() }.take(50)
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 displayedFiles = recent.toMutableList()
                 tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                 fileAdapter.notifyDataSetChanged()
@@ -1650,7 +1651,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
-                        if (activeCategoryName != "Camera") return@runOnUiThread
+                        if (isFinishing || isDestroyed || activeCategoryName != "Camera") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
@@ -1692,7 +1693,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
-                        if (activeCategoryName != "Screenshots") return@runOnUiThread
+                        if (isFinishing || isDestroyed || activeCategoryName != "Screenshots") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
@@ -1723,7 +1724,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
-                        if (activeCategoryName != "Recorder") return@runOnUiThread
+                        if (isFinishing || isDestroyed || activeCategoryName != "Recorder") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
@@ -1771,7 +1772,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val sorted = filterAndSort(finalFiles.distinctBy { it.absolutePath })
                     runOnUiThread {
-                        if (activeCategoryName != cat) return@runOnUiThread
+                        if (isFinishing || isDestroyed || activeCategoryName != cat) return@runOnUiThread
                         allCategoryFiles = sorted
                         if (cat == "Docs") {
                             applyDocTabFilter()
@@ -2015,6 +2016,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 dialog.dismiss()
                 AlertDialog.Builder(this)
                     .setTitle("Storage Finder")
@@ -2560,6 +2562,7 @@ class MainActivity : AppCompatActivity() {
                         scanByName(Environment.getExternalStorageDirectory(), q, found, 3)
                         val limited = found.take(60)
                         runOnUiThread {
+                            if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
                             searchResults.clear()
                             searchResults.addAll(limited)
                             searchAdapter.notifyDataSetChanged()
@@ -2644,6 +2647,8 @@ class MainActivity : AppCompatActivity() {
         val isVaultDecryptOut = moveMode && files.any { it.absolutePath.startsWith(vaultDir.absolutePath) }
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.black)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -2760,18 +2765,22 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(14))
             setBackgroundColor(Color.parseColor("#181820"))
         }
+        var actionTriggered = false
         val btnPaste = Button(this).apply {
             text = when {
                 isVaultDecryptOut -> "Remove"
-                moveMode -> "Cut here"
                 else -> "Paste here"
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             }
             setOnClickListener {
-                dialog.dismiss()
-                pasteClipboard(browsedDir, moveMode)
+                if (actionTriggered) return@setOnClickListener
+                actionTriggered = true
+                val chosenDir = browsedDir
+                val move = moveMode
+                if (dialog.isShowing) dialog.dismiss()
+                pasteClipboard(chosenDir, move)
             }
         }
         val btnCancel = Button(this).apply {
@@ -2780,10 +2789,12 @@ class MainActivity : AppCompatActivity() {
                 leftMargin = dp(8)
             }
             setOnClickListener {
+                if (actionTriggered) return@setOnClickListener
+                actionTriggered = true
                 clipboardFiles = emptyList()
                 isCutMode = false
                 pasteBanner.visibility = View.GONE
-                dialog.dismiss()
+                if (dialog.isShowing) dialog.dismiss()
             }
         }
         bottomBar.addView(btnPaste)
@@ -2832,13 +2843,18 @@ class MainActivity : AppCompatActivity() {
         box.addView(tv)
         box.addView(pb)
 
-        val insertIndex = rootContainer.indexOfChild(bottomNavBar).coerceAtLeast(rootContainer.childCount - 1)
-        rootContainer.addView(box, insertIndex)
+        val insertIndex = rootContainer.indexOfChild(bottomNavBar)
+        if (insertIndex >= 0) {
+            rootContainer.addView(box, insertIndex)
+        } else {
+            rootContainer.addView(box)
+        }
         transferProgressBar = box
         return (box to pb) to tv
     }
 
     private fun pasteClipboard(targetDir: File, isMove: Boolean) {
+        if (isFinishing || isDestroyed) return
         val items = clipboardFiles.toList()
         if (items.isEmpty()) return
         if (!targetDir.exists()) targetDir.mkdirs()
@@ -2848,6 +2864,7 @@ class MainActivity : AppCompatActivity() {
         val (barView, pbView) = barAndPb
 
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             pasteBanner.visibility = View.GONE
             barView.visibility = View.VISIBLE
             pbView.progress = 0
@@ -2908,6 +2925,7 @@ class MainActivity : AppCompatActivity() {
 
                 val pct = (((idx + 1) * 100f) / items.size.coerceAtLeast(1)).toInt().coerceIn(1, 100)
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     pbView.progress = pct
                     tvStatus.text = if (isVaultOut) {
                         "Removing... $pct%"
@@ -2918,13 +2936,16 @@ class MainActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (successCount > 0) {
                     clipboardFiles = emptyList()
                     isCutMode = false
                 }
                 pbView.progress = 100
                 tvStatus.text = if (isVaultOut) "Removed 100%" else "${if (isMove) "Moved" else "Copied"} 100%"
-                mainHandler.postDelayed({ barView.visibility = View.GONE }, 900L)
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) barView.visibility = View.GONE
+                }, 900L)
 
                 val destLabel = if (targetDir == Environment.getExternalStorageDirectory()) "Storage" else targetDir.name
                 val msg = when {
@@ -3682,6 +3703,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMiImageViewer(images: List<File>, startIndex: Int) {
+        if (images.isEmpty()) return
+        val prevNavVisibility = bottomNavBar.visibility
+        val prevActionVisibility = bottomActionBar.visibility
+        bottomNavBar.visibility = View.GONE
+        bottomActionBar.visibility = View.GONE
+
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -3754,9 +3781,51 @@ class MainActivity : AppCompatActivity() {
                     (holder?.itemView as? ZoomableImageView)?.resetZoom()
                 }
             })
-            setCurrentItem(startIndex, false)
+            setCurrentItem(startIndex.coerceIn(0, images.lastIndex), false)
         }
         root.addView(pager)
+
+        fun showImageMoreMenu(anchor: View, currentFile: File) {
+            val popup = PopupMenu(this, anchor)
+            val favSet = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toMutableSet()
+            val isFav = favSet.contains(currentFile.absolutePath)
+            popup.menu.add(if (isFav) "Remove from favourites" else "Add to favourites")
+            popup.menu.add("Set as wallpaper")
+            popup.menu.add("Open in another app")
+            popup.menu.add("Details")
+            popup.setOnMenuItemClickListener { item ->
+                when (item.title.toString()) {
+                    "Add to favourites" -> {
+                        favSet.add(currentFile.absolutePath)
+                        prefs.edit().putStringSet("favourites", favSet).apply()
+                        fileAdapter.notifyDataSetChanged()
+                        Toast.makeText(this, "Added to favourites", Toast.LENGTH_SHORT).show()
+                    }
+                    "Remove from favourites" -> {
+                        favSet.remove(currentFile.absolutePath)
+                        prefs.edit().putStringSet("favourites", favSet).apply()
+                        fileAdapter.notifyDataSetChanged()
+                        Toast.makeText(this, "Removed from favourites", Toast.LENGTH_SHORT).show()
+                    }
+                    "Set as wallpaper" -> setImageWallpaper(currentFile)
+                    "Open in another app" -> {
+                        try {
+                            val uri = FileProvider.getUriForFile(this, "$packageName.provider", currentFile)
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, getMimeType(currentFile))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            startActivity(Intent.createChooser(intent, "Open with"))
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    "Details" -> showExifDialog(currentFile)
+                }
+                true
+            }
+            popup.show()
+        }
 
         bottomBar.addView(createActionBtn("↗", "Send", Color.WHITE) {
             val f = images[pager.currentItem]
@@ -3777,10 +3846,15 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             showMiDeleteBottomSheet(listOf(f))
         })
-        bottomBar.addView(createActionBtn("EXIF", "Info", Color.WHITE) {
-            showExifDialog(images[pager.currentItem])
+        bottomBar.addView(createActionBtn("⋯", "More", Color.WHITE) { anchor ->
+            showImageMoreMenu(anchor, images[pager.currentItem])
         })
         root.addView(bottomBar)
+
+        dialog.setOnDismissListener {
+            bottomNavBar.visibility = prevNavVisibility
+            bottomActionBar.visibility = prevActionVisibility
+        }
 
         dialog.setContentView(
             root,
