@@ -1986,6 +1986,17 @@ class MainActivity : AppCompatActivity() {
         popup.show()
     }
 
+    private fun getDuplicateGroups(filesOnly: List<File>): List<List<File>> {
+        return filesOnly
+            .filter { it.exists() && it.isFile }
+            .distinctBy { it.absolutePath }
+            .groupBy { "${it.name.lowercase(Locale.ROOT)}_${it.length()}" }
+            .values
+            .map { grp -> grp.sortedBy { it.lastModified() } }
+            .filter { it.size > 1 }
+            .take(15)
+    }
+
     private fun showLargeAndDuplicateFinder() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("Scanning storage...")
@@ -2001,16 +2012,15 @@ class MainActivity : AppCompatActivity() {
             val largeFiles = filesOnly.filter { it.length() >= 100L * 1024 * 1024 }
                 .sortedByDescending { it.length() }
                 .take(15)
-            val dupGroups = filesOnly.groupBy { "${it.name.lowercase(Locale.ROOT)}_${it.length()}" }
-                .values.filter { it.size > 1 }
-                .take(10)
+            val dupGroups = getDuplicateGroups(filesOnly)
+            val extraDuplicates = dupGroups.flatMap { it.drop(1) }
 
             val summary = buildString {
                 append("Large files (100MB+): ${largeFiles.size}\n")
                 largeFiles.take(5).forEach {
                     append("• ${it.name} (${Formatter.formatFileSize(this@MainActivity, it.length())})\n")
                 }
-                append("\nDuplicate sets: ${dupGroups.size}\n")
+                append("\nDuplicate sets: ${dupGroups.size} (${extraDuplicates.size} extra copies)\n")
                 dupGroups.take(5).forEach { grp ->
                     append("• ${grp.first().name} x${grp.size}\n")
                 }
@@ -2018,13 +2028,77 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 dialog.dismiss()
-                AlertDialog.Builder(this)
+                val builder = AlertDialog.Builder(this)
                     .setTitle("Storage Finder")
                     .setMessage(summary.ifBlank { "No large or duplicate files found." })
                     .setPositiveButton("OK", null)
-                    .show()
+                if (extraDuplicates.isNotEmpty()) {
+                    builder.setNeutralButton("Manage duplicates") { _, _ ->
+                        showDuplicateActionDialog(dupGroups)
+                    }
+                }
+                builder.show()
             }
         }
+    }
+
+    private fun showDuplicateActionDialog(dupGroups: List<List<File>>) {
+        val freshGroups = dupGroups
+            .map { grp -> grp.filter { it.exists() }.sortedBy { it.lastModified() } }
+            .filter { it.size > 1 }
+        val extraDuplicates = freshGroups.flatMap { it.drop(1) }
+        if (extraDuplicates.isEmpty()) {
+            Toast.makeText(this, "No duplicate files found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Duplicate options")
+            .setMessage("Original (oldest) file is kept safe. Choose how you want to clean duplicates:")
+            .setPositiveButton("Auto delete duplicates") { _, _ ->
+                showMiDeleteBottomSheet(extraDuplicates)
+            }
+            .setNeutralButton("Choose files") { _, _ ->
+                showDuplicateChooseDialog(freshGroups)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showDuplicateChooseDialog(dupGroups: List<List<File>>) {
+        val allEntries = dupGroups.flatMap { grp ->
+            val sorted = grp.filter { it.exists() }.sortedBy { it.lastModified() }
+            sorted.mapIndexed { idx, file -> file to (idx == 0) }
+        }
+        if (allEntries.isEmpty()) {
+            Toast.makeText(this, "No duplicate files found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = allEntries.map { (f, isOriginal) ->
+            val tag = if (isOriginal) "ORIGINAL" else "DUPLICATE"
+            val sizeStr = Formatter.formatFileSize(this, f.length())
+            val parentName = f.parentFile?.name ?: "Storage"
+            "[$tag] ${f.name} ($sizeStr)\nFolder: $parentName"
+        }.toTypedArray()
+        val checked = BooleanArray(allEntries.size) { i -> !allEntries[i].second }
+
+        AlertDialog.Builder(this)
+            .setTitle("Choose files to delete")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Delete selected") { _, _ ->
+                val toDelete = allEntries
+                    .filterIndexed { index, _ -> checked[index] }
+                    .map { it.first }
+                    .filter { it.exists() }
+                if (toDelete.isEmpty()) {
+                    Toast.makeText(this, "Nothing selected", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                showMiDeleteBottomSheet(toDelete)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showBatchRenameDialog(targets: List<File>) {
