@@ -3347,4 +3347,244 @@ class MainActivity : AppCompatActivity() {
         override fun getItemCount() = displayedFiles.size
 
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val file = displayedFiles
+            val file = displayedFiles[position]
+            holder.title.text = file.name
+            val dateStr = dateFormatter.format(Date(file.lastModified()))
+            val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
+            val extLower = file.extension.lowercase(Locale.ROOT)
+            val extUpper = extLower.uppercase(Locale.ROOT)
+
+            if (file.isDirectory) {
+                holder.badge.visibility = View.GONE
+                val count = folderCountCache[file.absolutePath] ?: 0
+                val itemCountStr = formatItemCount(count)
+                val baseSubText = "$dateStr  |  $itemCountStr"
+                holder.sub.text = applyFavSubtitle(file, baseSubText)
+                if (isDownloadDir) {
+                    holder.sub.compoundDrawablePadding = dp(6)
+                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        R.drawable.ic_download_badge, 0, 0, 0
+                    )
+                } else {
+                    holder.sub.compoundDrawablePadding = 0
+                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
+                }
+            } else {
+                holder.sub.compoundDrawablePadding = 0
+                holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
+                val sizeStr = android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())
+                if (extUpper.isNotEmpty() && extUpper.length <= 5) {
+                    holder.badge.text = extUpper
+                    holder.badge.background = GradientDrawable().apply {
+                        setColor(getExtBadgeColor(extLower))
+                        cornerRadius = dp(4).toFloat()
+                    }
+                    holder.badge.visibility = View.VISIBLE
+                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $extUpper  |  $sizeStr")
+                } else {
+                    holder.badge.visibility = View.GONE
+                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $sizeStr")
+                }
+            }
+
+            holder.icon.clearColorFilter()
+            holder.icon.tag = file.absolutePath
+
+            if (file.isDirectory) {
+                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                val perFolderIcon = getFolderCustomIconFile(file)
+                if (perFolderIcon != null) {
+                    val memKey = "folder_icon_${file.absolutePath}"
+                    val cached = memoryCache.get(memKey)
+                    if (cached != null) {
+                        holder.icon.setImageBitmap(cached)
+                    } else {
+                        holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                        ioExecutor.execute {
+                            val bmp = BitmapFactory.decodeFile(perFolderIcon.absolutePath)
+                            if (bmp != null) {
+                                memoryCache.put(memKey, bmp)
+                                runOnUiThread {
+                                    if (holder.icon.tag == file.absolutePath) {
+                                        holder.icon.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    when (iconMode) {
+                        "custom" -> {
+                            val customFile = File(filesDir, "custom_folder_icon.png")
+                            val cachedCustom = memoryCache.get("global_custom_folder_icon")
+                            if (cachedCustom != null) {
+                                holder.icon.setImageBitmap(cachedCustom)
+                            } else if (customFile.exists()) {
+                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                                ioExecutor.execute {
+                                    val bmp = BitmapFactory.decodeFile(customFile.absolutePath)
+                                    if (bmp != null) {
+                                        memoryCache.put("global_custom_folder_icon", bmp)
+                                        runOnUiThread {
+                                            if (holder.icon.tag == file.absolutePath) {
+                                                holder.icon.setImageBitmap(bmp)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                            }
+                        }
+                        "minimal" -> holder.icon.setImageResource(android.R.drawable.ic_menu_agenda)
+                        else -> holder.icon.setImageResource(R.drawable.ic_folder_3d)
+                    }
+                }
+            } else {
+                val isImg = extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+                val isVid = extLower in allVideoExts
+                val memKey = getCacheKey(file)
+                when {
+                    isImg || isVid -> {
+                        holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                        holder.icon.setImageResource(
+                            if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery
+                        )
+                        val memBmp = memoryCache.get(memKey)
+                        if (memBmp != null) {
+                            holder.icon.setImageBitmap(memBmp)
+                        } else {
+                            ioExecutor.execute {
+                                val bmp = getCachedThumbnail(file, isVid)
+                                if (bmp != null) {
+                                    runOnUiThread {
+                                        if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extLower in allAudioExts -> {
+                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        holder.icon.setImageResource(R.drawable.ic_cat_music)
+                    }
+                    extLower == "pdf" -> {
+                        val lockKey = "${memKey}_locked"
+                        val isCachedLocked = prefs.getBoolean(lockKey, false)
+                        val memBmp = memoryCache.get(memKey)
+                        when {
+                            isCachedLocked -> {
+                                holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                holder.icon.setImageResource(R.drawable.ic_cat_vault)
+                                holder.badge.text = "LOCKED"
+                                holder.badge.visibility = View.VISIBLE
+                            }
+                            memBmp != null -> {
+                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                                holder.icon.setImageBitmap(memBmp)
+                            }
+                            else -> {
+                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                                holder.icon.setImageResource(android.R.drawable.ic_menu_save)
+                                ioExecutor.execute {
+                                    val res = renderPdfPreviewWithLock(file)
+                                    if (res.isLocked) {
+                                        prefs.edit().putBoolean(lockKey, true).apply()
+                                        runOnUiThread {
+                                            if (holder.icon.tag == file.absolutePath) {
+                                                holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                                                holder.icon.setImageResource(R.drawable.ic_cat_vault)
+                                                holder.badge.text = "LOCKED"
+                                                holder.badge.visibility = View.VISIBLE
+                                            }
+                                        }
+                                    } else if (res.bitmap != null) {
+                                        memoryCache.put(memKey, res.bitmap)
+                                        runOnUiThread {
+                                            if (holder.icon.tag == file.absolutePath) {
+                                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                                                holder.icon.setImageBitmap(res.bitmap)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extLower == "txt" -> {
+                        val memBmp = memoryCache.get(memKey)
+                        if (memBmp != null) {
+                            holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                            holder.icon.setImageBitmap(memBmp)
+                        } else {
+                            holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                            holder.icon.setImageResource(R.drawable.ic_cat_docs)
+                            ioExecutor.execute {
+                                val bmp = renderTxtPreview(file)
+                                if (bmp != null) {
+                                    memoryCache.put(memKey, bmp)
+                                    runOnUiThread {
+                                        if (holder.icon.tag == file.absolutePath) {
+                                            holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                                            holder.icon.setImageBitmap(bmp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extLower == "apk" -> {
+                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        val cachedApk = apkIconCache.get(file.absolutePath)
+                        if (cachedApk != null) {
+                            holder.icon.setImageDrawable(cachedApk)
+                        } else {
+                            holder.icon.setImageResource(R.drawable.ic_cat_apks)
+                            ioExecutor.execute {
+                                val apkDrawable = getApkIcon(file)
+                                if (apkDrawable != null) {
+                                    apkIconCache.put(file.absolutePath, apkDrawable)
+                                    runOnUiThread {
+                                        if (holder.icon.tag == file.absolutePath) {
+                                            holder.icon.setImageDrawable(apkDrawable)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        holder.icon.setImageResource(android.R.drawable.ic_menu_save)
+                    }
+                }
+            }
+
+            if (isSelectionMode) {
+                val checked = selectedFiles.contains(file)
+                holder.check.text = if (checked) "☑" else "○"
+                holder.check.setTextColor(if (checked) Color.parseColor("#2196F3") else textSecondary())
+                holder.check.visibility = View.VISIBLE
+            } else {
+                holder.check.text = if (file.isDirectory) "›" else ""
+                holder.check.setTextColor(textSecondary())
+            }
+
+            holder.root.setOnClickListener {
+                if (isSelectionMode) {
+                    if (selectedFiles.contains(file)) selectedFiles.remove(file) else selectedFiles.add(file)
+                    if (selectedFiles.isEmpty()) exitSelectionMode() else {
+                        updateSelectionUI()
+                        notifyItemChanged(position)
+                    }
+                } else {
+                    openFile(file)
+                }
+            }
+            holder.root.setOnLongClickListener {
+                if (!isSelectionMode) enterSelectionMode(file)
+                true
+            }
+        }
+    }
+}
