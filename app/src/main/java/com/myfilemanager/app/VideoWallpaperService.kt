@@ -38,11 +38,14 @@ class VideoWallpaperService : WallpaperService() {
                 if (savedPath != currentPath) {
                     startOrReloadVideo(holder)
                 } else {
-                    try {
-                        mediaPlayer?.let { mp ->
+                    val mp = mediaPlayer
+                    if (mp != null) {
+                        try {
                             if (!mp.isPlaying) mp.start()
-                        } ?: if (surfaceReady) startOrReloadVideo(holder)
-                    } catch (_: Exception) {
+                        } catch (_: Exception) {
+                            startOrReloadVideo(holder)
+                        }
+                    } else if (surfaceReady) {
                         startOrReloadVideo(holder)
                     }
                 }
