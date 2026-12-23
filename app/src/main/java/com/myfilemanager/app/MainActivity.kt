@@ -986,21 +986,51 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             "Screenshots" -> {
-                val dcimScreenshots = File(root, "DCIM/Screenshots")
-                val picScreenshots = File(root, "Pictures/Screenshots")
+                val screenshotDirs = listOf(
+                    File(root, "DCIM/Screenshots"),
+                    File(root, "Pictures/Screenshots")
+                )
+                val screenRecDirs = listOf(
+                    File(root, "DCIM/ScreenRecorder"),
+                    File(root, "Movies/ScreenRecorder")
+                )
                 val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
                 tvTitle.text = "Screenshots"
                 ioExecutor.execute {
-                    val target = if (dcimScreenshots.exists()) dcimScreenshots else picScreenshots
-                    val found = target.listFiles()?.filter {
-                        it.isFile && imgExts.contains(it.extension.lowercase(Locale.ROOT))
-                    } ?: emptyList()
-                    val sorted = filterAndSort(found)
+                    val found = mutableListOf<File>()
+
+                    screenshotDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && imgExts.contains(f.extension.lowercase(Locale.ROOT))) {
+                                found.add(f)
+                            }
+                        }
+                    }
+
+                    screenRecDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            if (f.isFile && ext == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                                found.add(f)
+                            }
+                        }
+                    }
+
+                    listOf(File(root, "DCIM"), File(root, "Movies")).filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            if (f.isFile && ext == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                                found.add(f)
+                            }
+                        }
+                    }
+
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
                         if (activeCategoryName != "Screenshots") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
-                        tvPath.text = "${displayedFiles.size} screenshots"
+                        tvPath.text = formatItemCount(displayedFiles.size)
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                         fileAdapter.notifyDataSetChanged()
                     }
@@ -3135,6 +3165,3 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
-```[cite: 6]
-
-Agla step: **Screenshots tile mein `Screenrecorder-*.mp4` merge** karna ho to batao, yahin update kar deta hoon.
