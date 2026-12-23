@@ -68,3 +68,9 @@
     <ImageView
         android:id="@+id/ivArrow"
         android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:contentDescription="Open Folder"
+        android:src="@android:drawable/ic_media_play"
+        app:tint="@color/text_secondary" />
+
+</LinearLayout>
