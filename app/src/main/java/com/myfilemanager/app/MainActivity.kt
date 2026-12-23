@@ -2794,6 +2794,7 @@ class MainActivity : AppCompatActivity() {
         fun resetZoom() {
             saveScale = 1f
             matrixZoom.reset()
+            imageMatrix = matrixZoom
             scaleType = ScaleType.FIT_CENTER
         }
 
@@ -2904,17 +2905,20 @@ class MainActivity : AppCompatActivity() {
                 holder.badge.visibility = View.GONE
                 val count = folderCountCache[file.absolutePath] ?: 0
                 val itemCountStr = formatItemCount(count)
-                val baseSub = if (isDownloadDir) {
-                    val rawText = "↓  $dateStr  |  $itemCountStr"
-                    SpannableString(rawText).apply {
-                        setSpan(ForegroundColorSpan(Color.parseColor("#29B6F6")), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        setSpan(StyleSpan(Typeface.BOLD), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
+                val baseSubText = "$dateStr  |  $itemCountStr"
+                holder.sub.text = applyFavSubtitle(file, baseSubText)
+                if (isDownloadDir) {
+                    holder.sub.compoundDrawablePadding = dp(6)
+                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        R.drawable.ic_download_badge, 0, 0, 0
+                    )
                 } else {
-                    "$dateStr  |  $itemCountStr"
+                    holder.sub.compoundDrawablePadding = 0
+                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
                 }
-                holder.sub.text = applyFavSubtitle(file, baseSub.toString())
             } else {
+                holder.sub.compoundDrawablePadding = 0
+                holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
                 val sizeStr = android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())
                 if (extUpper.isNotEmpty() && extUpper.length <= 5) {
                     holder.badge.text = extUpper
@@ -3131,3 +3135,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+```[cite: 6]
+
+Agla step: **Screenshots tile mein `Screenrecorder-*.mp4` merge** karna ho to batao, yahin update kar deta hoon.
