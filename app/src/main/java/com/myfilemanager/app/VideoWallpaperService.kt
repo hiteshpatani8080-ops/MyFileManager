@@ -19,17 +19,18 @@ class VideoWallpaperService : WallpaperService() {
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
-            surfaceReady = true
+            surfaceReady = holder.surface?.isValid == true
             attachOrStart(holder)
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
-            surfaceReady = true
+            val valid = holder.surface?.isValid == true
+            surfaceReady = valid
             val mp = mediaPlayer
             if (mp == null) {
-                attachOrStart(holder)
-            } else {
+                if (valid) attachOrStart(holder)
+            } else if (valid) {
                 try {
                     mp.setSurface(holder.surface)
                     if (isPrepared && isVisible && !mp.isPlaying) {
@@ -45,7 +46,23 @@ class VideoWallpaperService : WallpaperService() {
             super.onVisibilityChanged(visible)
             val holder = surfaceHolder
             if (visible) {
-                attachOrStart(holder)
+                val valid = holder.surface?.isValid == true
+                surfaceReady = valid
+                val mp = mediaPlayer
+                val savedPath = getSharedPreferences("my_fm_prefs", Context.MODE_PRIVATE)
+                    .getString("video_wallpaper_path", null)
+                if (mp != null && currentPath == savedPath && valid) {
+                    try {
+                        mp.setSurface(holder.surface)
+                        if (isPrepared && !mp.isPlaying) {
+                            mp.start()
+                        }
+                    } catch (_: Exception) {
+                        startOrReloadVideo(holder)
+                    }
+                } else {
+                    attachOrStart(holder)
+                }
             } else {
                 try {
                     mediaPlayer?.let { mp ->
@@ -87,7 +104,8 @@ class VideoWallpaperService : WallpaperService() {
             val existing = mediaPlayer
             if (existing != null && currentPath == path) {
                 try {
-                    if (surfaceReady) {
+                    if (holder.surface?.isValid == true) {
+                        surfaceReady = true
                         existing.setSurface(holder.surface)
                     }
                     if (isPrepared && isVisible && !existing.isPlaying) {
@@ -121,7 +139,8 @@ class VideoWallpaperService : WallpaperService() {
 
             try {
                 val mp = MediaPlayer().apply {
-                    if (surfaceReady) {
+                    if (holder.surface?.isValid == true) {
+                        surfaceReady = true
                         setSurface(holder.surface)
                     }
                     setDataSource(file.absolutePath)
@@ -132,8 +151,10 @@ class VideoWallpaperService : WallpaperService() {
                     }
                     setOnPreparedListener { player ->
                         isPrepared = true
-                        if (surfaceReady && isVisible) {
+                        val valid = surfaceHolder.surface?.isValid == true
+                        if (valid && isVisible) {
                             try {
+                                player.setSurface(surfaceHolder.surface)
                                 player.start()
                             } catch (_: Exception) {
                             }
