@@ -3,6 +3,7 @@ package com.myfilemanager.app
 import android.app.Dialog
 import android.app.WallpaperManager
 import android.content.ComponentName
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -20,6 +21,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
@@ -444,16 +446,57 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Set as wallpaper")
             .setItems(options) { _, which ->
+                val progressDialog = AlertDialog.Builder(this)
+                    .setMessage("Setting wallpaper...")
+                    .setCancelable(false)
+                    .create()
+                progressDialog.show()
+
                 ioExecutor.execute {
                     try {
                         val wm = WallpaperManager.getInstance(this)
-                        val bmp = BitmapFactory.decodeFile(file.absolutePath)
-                        if (bmp == null) {
+                        val dm = resources.displayMetrics
+                        val reqW = dm.widthPixels.coerceAtLeast(720)
+                        val reqH = dm.heightPixels.coerceAtLeast(1280)
+
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                             runOnUiThread {
+                                progressDialog.dismiss()
                                 Toast.makeText(this, "Could not decode image", Toast.LENGTH_SHORT).show()
                             }
                             return@execute
                         }
+
+                        var sample = 1
+                        while ((bounds.outWidth / sample) > reqW * 2 || (bounds.outHeight / sample) > reqH * 2) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)
+                        if (decoded == null) {
+                            runOnUiThread {
+                                progressDialog.dismiss()
+                                Toast.makeText(this, "Could not decode image", Toast.LENGTH_SHORT).show()
+                            }
+                            return@execute
+                        }
+
+                        val bmp = if (decoded.width > reqW * 1.5f || decoded.height > reqH * 1.5f) {
+                            val scale = minOf(reqW.toFloat() / decoded.width, reqH.toFloat() / decoded.height)
+                            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+                            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+                            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                                if (it != decoded) decoded.recycle()
+                            }
+                        } else {
+                            decoded
+                        }
+
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                             val flags = when (which) {
                                 0 -> WallpaperManager.FLAG_SYSTEM
@@ -465,10 +508,12 @@ class MainActivity : AppCompatActivity() {
                             wm.setBitmap(bmp)
                         }
                         runOnUiThread {
+                            progressDialog.dismiss()
                             Toast.makeText(this, "Wallpaper updated", Toast.LENGTH_SHORT).show()
                         }
                     } catch (_: SecurityException) {
                         runOnUiThread {
+                            progressDialog.dismiss()
                             try {
                                 val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
                                 val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
@@ -483,12 +528,101 @@ class MainActivity : AppCompatActivity() {
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
+                            progressDialog.dismiss()
                             Toast.makeText(this, "Wallpaper failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
                 }
             }
             .show()
+    }
+
+    private fun setAudioAsRingtone(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow system settings")
+                .setMessage("Allow \"Modify system settings\" so this app can set ringtones.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+                                data = Uri.parse("package:$packageName")
+                            }
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "Cannot open settings", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+
+        val choices = arrayOf("Phone ringtone", "Notification sound", "Alarm sound")
+        AlertDialog.Builder(this)
+            .setTitle("Set as")
+            .setItems(choices) { _, which ->
+                ioExecutor.execute {
+                    try {
+                        val toneType = when (which) {
+                            0 -> RingtoneManager.TYPE_RINGTONE
+                            1 -> RingtoneManager.TYPE_NOTIFICATION
+                            else -> RingtoneManager.TYPE_ALARM
+                        }
+                        val uri = insertAudioIntoMediaStore(file, toneType)
+                        if (uri == null) {
+                            runOnUiThread {
+                                Toast.makeText(this, "Could not register audio file", Toast.LENGTH_SHORT).show()
+                            }
+                            return@execute
+                        }
+                        RingtoneManager.setActualDefaultRingtoneUri(this, toneType, uri)
+                        runOnUiThread {
+                            Toast.makeText(this, "Updated ${choices[which].lowercase(Locale.ROOT)}", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            Toast.makeText(this, "Ringtone failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun insertAudioIntoMediaStore(file: File, toneType: Int): Uri? {
+        val resolver = contentResolver
+        val mime = getMimeType(file).takeIf { it.startsWith("audio/") } ?: "audio/*"
+        val title = file.nameWithoutExtension.ifEmpty { file.name }
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
+                put(MediaStore.Audio.Media.TITLE, title)
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_RINGTONES)
+                put(MediaStore.Audio.Media.IS_RINGTONE, toneType == RingtoneManager.TYPE_RINGTONE)
+                put(MediaStore.Audio.Media.IS_NOTIFICATION, toneType == RingtoneManager.TYPE_NOTIFICATION)
+                put(MediaStore.Audio.Media.IS_ALARM, toneType == RingtoneManager.TYPE_ALARM)
+            }
+            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            }
+            uri
+        } else {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DATA, file.absolutePath)
+                put(MediaStore.MediaColumns.TITLE, title)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.Audio.Media.IS_RINGTONE, toneType == RingtoneManager.TYPE_RINGTONE)
+                put(MediaStore.Audio.Media.IS_NOTIFICATION, toneType == RingtoneManager.TYPE_NOTIFICATION)
+                put(MediaStore.Audio.Media.IS_ALARM, toneType == RingtoneManager.TYPE_ALARM)
+            }
+            val baseUri = MediaStore.Audio.Media.getContentUriForPath(file.absolutePath) ?: return null
+            resolver.delete(baseUri, "${MediaStore.MediaColumns.DATA}=?", arrayOf(file.absolutePath))
+            resolver.insert(baseUri, values)
+        }
     }
 
     private fun setVideoWallpaper(file: File) {
@@ -1262,6 +1396,9 @@ class MainActivity : AppCompatActivity() {
         val isFavView = isCategoryView && activeCategoryName == "Favourites"
         val isVaultView = currentDir == vaultDir
         val singleFolder = selectedFiles.singleOrNull()?.takeIf { it.isDirectory }
+        val singleAudio = selectedFiles.singleOrNull()?.takeIf {
+            !it.isDirectory && it.extension.lowercase(Locale.ROOT) in allAudioExts
+        }
 
         popup.menu.add("Copy")
         if (!isVaultView) {
@@ -1270,6 +1407,7 @@ class MainActivity : AppCompatActivity() {
             popup.menu.add("Remove from vault")
         }
         popup.menu.add(if (isFavView) "Remove from favourites" else "Add to favourites")
+        if (singleAudio != null) popup.menu.add("Set as ringtone")
         if (singleFolder != null) {
             popup.menu.add("Change folder icon")
             if (getFolderCustomIconFile(singleFolder) != null) {
@@ -1292,6 +1430,12 @@ class MainActivity : AppCompatActivity() {
                     val targets = selectedFiles.toList()
                     exitSelectionMode()
                     openDestinationPicker(targets, moveMode = true)
+                }
+                "Set as ringtone" -> {
+                    if (singleAudio != null) {
+                        exitSelectionMode()
+                        setAudioAsRingtone(singleAudio)
+                    }
                 }
                 "Add to favourites" -> {
                     val favs = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toMutableSet()
@@ -2250,7 +2394,7 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(dp(116), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(106), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 rightMargin = dp(6)
             }
         }
@@ -2266,6 +2410,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(6), 0, dp(4), 0)
         }
 
+        val btnRingtone = TextView(this).apply {
+            text = "🔔"
+            textSize = 15f
+            setPadding(dp(6), dp(4), dp(4), dp(4))
+            setOnClickListener { setAudioAsRingtone(file) }
+        }
+
         val btnClose = TextView(this).apply {
             text = "✕"
             textSize = 15f
@@ -2278,6 +2429,7 @@ class MainActivity : AppCompatActivity() {
         bar.addView(tvTitleAudio)
         bar.addView(seekBar)
         bar.addView(tvTime)
+        bar.addView(btnRingtone)
         bar.addView(btnClose)
 
         val insertIndex = rootContainer.indexOfChild(bottomNavBar).coerceAtLeast(rootContainer.childCount - 1)
@@ -2880,8 +3032,9 @@ class MainActivity : AppCompatActivity() {
         private val matrixZoom = Matrix()
         private val baseMatrix = Matrix()
         private var saveScale = 1f
-        private val maxScale = 4f
-        private val doubleTapScale = 2.4f
+        private val minScale = 1f
+        private val maxScale = 6f
+        private val doubleTapScale = 2.6f
         private val last = PointF()
         private var isInitialized = false
         private var animRunnable: Runnable? = null
@@ -2895,12 +3048,14 @@ class MainActivity : AppCompatActivity() {
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 ensureBaseMatrix()
-                val targetScale = (saveScale * detector.scaleFactor).coerceIn(1f, maxScale)
-                val factor = targetScale / saveScale
-                saveScale = targetScale
+                val prevScale = saveScale
+                val nextScale = (saveScale * detector.scaleFactor).coerceIn(minScale, maxScale)
+                val factor = if (prevScale > 0f) nextScale / prevScale else 1f
+                saveScale = nextScale
                 matrixZoom.postScale(factor, factor, detector.focusX, detector.focusY)
-                clampMatrix()
+                clampMatrix(matrixZoom, saveScale)
                 imageMatrix = matrixZoom
+                parent?.requestDisallowInterceptTouchEvent(saveScale > 1.02f)
                 return true
             }
         })
@@ -2990,7 +3145,7 @@ class MainActivity : AppCompatActivity() {
             val start = Matrix(matrixZoom)
             val startScale = saveScale
             val startTime = SystemClock.uptimeMillis()
-            val duration = 180L
+            val duration = 150L
             val current = Matrix()
             val sVals = FloatArray(9)
             val tVals = FloatArray(9)
@@ -3015,7 +3170,7 @@ class MainActivity : AppCompatActivity() {
                         matrixZoom.set(target)
                         imageMatrix = matrixZoom
                         saveScale = targetScale
-                        parent?.requestDisallowInterceptTouchEvent(saveScale > 1.05f)
+                        parent?.requestDisallowInterceptTouchEvent(saveScale > 1.03f)
                         animRunnable = null
                     }
                 }
@@ -3063,7 +3218,7 @@ class MainActivity : AppCompatActivity() {
             gestureDetector.onTouchEvent(event)
             scaleDetector.onTouchEvent(event)
 
-            val isZoomed = saveScale > 1.05f
+            val isZoomed = saveScale > 1.03f
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     cancelAnim()
@@ -3071,13 +3226,14 @@ class MainActivity : AppCompatActivity() {
                     parent?.requestDisallowInterceptTouchEvent(isZoomed)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
+                    cancelAnim()
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isZoomed && !scaleDetector.isInProgress) {
                         val dx = event.x - last.x
                         val dy = event.y - last.y
-                        if (abs(dx) > 1.5f || abs(dy) > 1.5f) {
+                        if (abs(dx) > 1f || abs(dy) > 1f) {
                             matrixZoom.postTranslate(dx, dy)
                             clampMatrix()
                             imageMatrix = matrixZoom
@@ -3093,10 +3249,13 @@ class MainActivity : AppCompatActivity() {
                         val otherIdx = if (event.actionIndex == 0) 1 else 0
                         last.set(event.getX(otherIdx), event.getY(otherIdx))
                     }
+                    if (saveScale <= 1.04f) {
+                        animateToMatrix(baseMatrix, 1f)
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (saveScale <= 1.05f) {
-                        resetZoom()
+                    if (saveScale <= 1.04f) {
+                        animateToMatrix(baseMatrix, 1f)
                     } else {
                         parent?.requestDisallowInterceptTouchEvent(true)
                     }
@@ -3188,244 +3347,4 @@ class MainActivity : AppCompatActivity() {
         override fun getItemCount() = displayedFiles.size
 
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val file = displayedFiles[position]
-            holder.title.text = file.name
-            val dateStr = dateFormatter.format(Date(file.lastModified()))
-            val isDownloadDir = file.isDirectory && file.name.equals("Download", ignoreCase = true)
-            val extLower = file.extension.lowercase(Locale.ROOT)
-            val extUpper = extLower.uppercase(Locale.ROOT)
-
-            if (file.isDirectory) {
-                holder.badge.visibility = View.GONE
-                val count = folderCountCache[file.absolutePath] ?: 0
-                val itemCountStr = formatItemCount(count)
-                val baseSubText = "$dateStr  |  $itemCountStr"
-                holder.sub.text = applyFavSubtitle(file, baseSubText)
-                if (isDownloadDir) {
-                    holder.sub.compoundDrawablePadding = dp(6)
-                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                        R.drawable.ic_download_badge, 0, 0, 0
-                    )
-                } else {
-                    holder.sub.compoundDrawablePadding = 0
-                    holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
-                }
-            } else {
-                holder.sub.compoundDrawablePadding = 0
-                holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
-                val sizeStr = android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())
-                if (extUpper.isNotEmpty() && extUpper.length <= 5) {
-                    holder.badge.text = extUpper
-                    holder.badge.background = GradientDrawable().apply {
-                        setColor(getExtBadgeColor(extLower))
-                        cornerRadius = dp(4).toFloat()
-                    }
-                    holder.badge.visibility = View.VISIBLE
-                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $extUpper  |  $sizeStr")
-                } else {
-                    holder.badge.visibility = View.GONE
-                    holder.sub.text = applyFavSubtitle(file, "$dateStr  |  $sizeStr")
-                }
-            }
-
-            holder.icon.clearColorFilter()
-            holder.icon.tag = file.absolutePath
-
-            if (file.isDirectory) {
-                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                val perFolderIcon = getFolderCustomIconFile(file)
-                if (perFolderIcon != null) {
-                    val memKey = "folder_icon_${file.absolutePath}"
-                    val cached = memoryCache.get(memKey)
-                    if (cached != null) {
-                        holder.icon.setImageBitmap(cached)
-                    } else {
-                        holder.icon.setImageResource(R.drawable.ic_folder_3d)
-                        ioExecutor.execute {
-                            val bmp = BitmapFactory.decodeFile(perFolderIcon.absolutePath)
-                            if (bmp != null) {
-                                memoryCache.put(memKey, bmp)
-                                runOnUiThread {
-                                    if (holder.icon.tag == file.absolutePath) {
-                                        holder.icon.setImageBitmap(bmp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    when (iconMode) {
-                        "custom" -> {
-                            val customFile = File(filesDir, "custom_folder_icon.png")
-                            val cachedCustom = memoryCache.get("global_custom_folder_icon")
-                            if (cachedCustom != null) {
-                                holder.icon.setImageBitmap(cachedCustom)
-                            } else if (customFile.exists()) {
-                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
-                                ioExecutor.execute {
-                                    val bmp = BitmapFactory.decodeFile(customFile.absolutePath)
-                                    if (bmp != null) {
-                                        memoryCache.put("global_custom_folder_icon", bmp)
-                                        runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
-                                                holder.icon.setImageBitmap(bmp)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                holder.icon.setImageResource(R.drawable.ic_folder_3d)
-                            }
-                        }
-                        "minimal" -> holder.icon.setImageResource(android.R.drawable.ic_menu_agenda)
-                        else -> holder.icon.setImageResource(R.drawable.ic_folder_3d)
-                    }
-                }
-            } else {
-                val isImg = extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
-                val isVid = extLower in allVideoExts
-                val memKey = getCacheKey(file)
-                when {
-                    isImg || isVid -> {
-                        holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                        holder.icon.setImageResource(
-                            if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery
-                        )
-                        val memBmp = memoryCache.get(memKey)
-                        if (memBmp != null) {
-                            holder.icon.setImageBitmap(memBmp)
-                        } else {
-                            ioExecutor.execute {
-                                val bmp = getCachedThumbnail(file, isVid)
-                                if (bmp != null) {
-                                    runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    extLower in allAudioExts -> {
-                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                        holder.icon.setImageResource(R.drawable.ic_cat_music)
-                    }
-                    extLower == "pdf" -> {
-                        val lockKey = "${memKey}_locked"
-                        val isCachedLocked = prefs.getBoolean(lockKey, false)
-                        val memBmp = memoryCache.get(memKey)
-                        when {
-                            isCachedLocked -> {
-                                holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                                holder.icon.setImageResource(R.drawable.ic_cat_vault)
-                                holder.badge.text = "LOCKED"
-                                holder.badge.visibility = View.VISIBLE
-                            }
-                            memBmp != null -> {
-                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                                holder.icon.setImageBitmap(memBmp)
-                            }
-                            else -> {
-                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                                holder.icon.setImageResource(android.R.drawable.ic_menu_save)
-                                ioExecutor.execute {
-                                    val res = renderPdfPreviewWithLock(file)
-                                    if (res.isLocked) {
-                                        prefs.edit().putBoolean(lockKey, true).apply()
-                                        runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
-                                                holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                                                holder.icon.setImageResource(R.drawable.ic_cat_vault)
-                                                holder.badge.text = "LOCKED"
-                                                holder.badge.visibility = View.VISIBLE
-                                            }
-                                        }
-                                    } else if (res.bitmap != null) {
-                                        memoryCache.put(memKey, res.bitmap)
-                                        runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
-                                                holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                                                holder.icon.setImageBitmap(res.bitmap)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    extLower == "txt" -> {
-                        val memBmp = memoryCache.get(memKey)
-                        if (memBmp != null) {
-                            holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                            holder.icon.setImageBitmap(memBmp)
-                        } else {
-                            holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                            holder.icon.setImageResource(R.drawable.ic_cat_docs)
-                            ioExecutor.execute {
-                                val bmp = renderTxtPreview(file)
-                                if (bmp != null) {
-                                    memoryCache.put(memKey, bmp)
-                                    runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) {
-                                            holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
-                                            holder.icon.setImageBitmap(bmp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    extLower == "apk" -> {
-                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                        val cachedApk = apkIconCache.get(file.absolutePath)
-                        if (cachedApk != null) {
-                            holder.icon.setImageDrawable(cachedApk)
-                        } else {
-                            holder.icon.setImageResource(R.drawable.ic_cat_apks)
-                            ioExecutor.execute {
-                                val apkDrawable = getApkIcon(file)
-                                if (apkDrawable != null) {
-                                    apkIconCache.put(file.absolutePath, apkDrawable)
-                                    runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) {
-                                            holder.icon.setImageDrawable(apkDrawable)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
-                        holder.icon.setImageResource(android.R.drawable.ic_menu_save)
-                    }
-                }
-            }
-
-            if (isSelectionMode) {
-                val checked = selectedFiles.contains(file)
-                holder.check.text = if (checked) "☑" else "○"
-                holder.check.setTextColor(if (checked) Color.parseColor("#2196F3") else textSecondary())
-                holder.check.visibility = View.VISIBLE
-            } else {
-                holder.check.text = if (file.isDirectory) "›" else ""
-                holder.check.setTextColor(textSecondary())
-            }
-
-            holder.root.setOnClickListener {
-                if (isSelectionMode) {
-                    if (selectedFiles.contains(file)) selectedFiles.remove(file) else selectedFiles.add(file)
-                    if (selectedFiles.isEmpty()) exitSelectionMode() else {
-                        updateSelectionUI()
-                        notifyItemChanged(position)
-                    }
-                } else {
-                    openFile(file)
-                }
-            }
-            holder.root.setOnLongClickListener {
-                if (!isSelectionMode) enterSelectionMode(file)
-                true
-            }
-        }
-    }
-}
+            val file = displayedFiles
