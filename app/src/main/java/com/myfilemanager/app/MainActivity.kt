@@ -14,7 +14,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
-import android.graphics.Typeface
+import android.graphics.RectF
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -28,6 +28,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
@@ -37,7 +38,6 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
-import android.text.style.StyleSpan
 import android.util.LruCache
 import android.util.Size
 import android.view.GestureDetector
@@ -466,6 +466,20 @@ class MainActivity : AppCompatActivity() {
                         }
                         runOnUiThread {
                             Toast.makeText(this, "Wallpaper updated", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (_: SecurityException) {
+                        runOnUiThread {
+                            try {
+                                val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+                                val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+                                    setDataAndType(uri, "image/*")
+                                    putExtra("mimeType", "image/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(Intent.createChooser(intent, "Set as"))
+                            } catch (e: Exception) {
+                                Toast.makeText(this, "Wallpaper failed: ${e.message}", Toast.LENGTH_LONG).show()
+                            }
                         }
                     } catch (e: Exception) {
                         runOnUiThread {
@@ -2864,29 +2878,28 @@ class MainActivity : AppCompatActivity() {
     inner class ZoomableImageView(ctx: Context, private val onSingleTap: () -> Unit) :
         androidx.appcompat.widget.AppCompatImageView(ctx) {
         private val matrixZoom = Matrix()
+        private val baseMatrix = Matrix()
         private var saveScale = 1f
+        private val maxScale = 4f
+        private val doubleTapScale = 2.4f
         private val last = PointF()
-        private var isDragging = false
+        private var isInitialized = false
+        private var animRunnable: Runnable? = null
 
         private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                isDragging = false
+                cancelAnim()
                 parent?.requestDisallowInterceptTouchEvent(true)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val orig = saveScale
-                saveScale = (saveScale * detector.scaleFactor).coerceIn(1f, 4f)
-                if (saveScale <= 1.02f) {
-                    resetZoom()
-                    return true
-                }
-                if (scaleType != ScaleType.MATRIX) {
-                    scaleType = ScaleType.MATRIX
-                }
-                val factor = saveScale / orig
+                ensureBaseMatrix()
+                val targetScale = (saveScale * detector.scaleFactor).coerceIn(1f, maxScale)
+                val factor = targetScale / saveScale
+                saveScale = targetScale
                 matrixZoom.postScale(factor, factor, detector.focusX, detector.focusY)
+                clampMatrix()
                 imageMatrix = matrixZoom
                 return true
             }
@@ -2899,30 +2912,151 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (saveScale > 1.15f) {
-                    resetZoom()
+                ensureBaseMatrix()
+                if (saveScale > 1.08f) {
+                    animateToMatrix(baseMatrix, 1f)
                 } else {
-                    scaleType = ScaleType.MATRIX
-                    saveScale = 2.5f
-                    matrixZoom.reset()
-                    matrixZoom.setScale(2.5f, 2.5f, e.x, e.y)
-                    imageMatrix = matrixZoom
+                    val targetMatrix = Matrix(baseMatrix)
+                    val factor = doubleTapScale
+                    targetMatrix.postScale(factor, factor, e.x, e.y)
+                    clampMatrix(targetMatrix, factor)
+                    animateToMatrix(targetMatrix, factor)
                 }
                 return true
             }
         })
 
         init {
-            scaleType = ScaleType.FIT_CENTER
+            scaleType = ScaleType.MATRIX
+        }
+
+        override fun setImageBitmap(bm: Bitmap?) {
+            super.setImageBitmap(bm)
+            isInitialized = false
+            post { resetZoom() }
+        }
+
+        override fun setImageDrawable(drawable: Drawable?) {
+            super.setImageDrawable(drawable)
+            isInitialized = false
+            post { resetZoom() }
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) {
+                isInitialized = false
+                resetZoom()
+            }
+        }
+
+        private fun ensureBaseMatrix(): Boolean {
+            val d = drawable ?: return false
+            val vw = width.toFloat()
+            val vh = height.toFloat()
+            val dw = d.intrinsicWidth.toFloat()
+            val dh = d.intrinsicHeight.toFloat()
+            if (vw <= 0f || vh <= 0f || dw <= 0f || dh <= 0f) return false
+
+            if (!isInitialized) {
+                baseMatrix.reset()
+                val scale = minOf(vw / dw, vh / dh)
+                val dx = (vw - dw * scale) * 0.5f
+                val dy = (vh - dh * scale) * 0.5f
+                baseMatrix.postScale(scale, scale)
+                baseMatrix.postTranslate(dx, dy)
+                isInitialized = true
+            }
+            return true
         }
 
         fun resetZoom() {
+            cancelAnim()
+            if (!ensureBaseMatrix()) {
+                saveScale = 1f
+                matrixZoom.reset()
+                imageMatrix = matrixZoom
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return
+            }
             saveScale = 1f
-            isDragging = false
-            matrixZoom.reset()
-            scaleType = ScaleType.FIT_CENTER
+            matrixZoom.set(baseMatrix)
             imageMatrix = matrixZoom
             parent?.requestDisallowInterceptTouchEvent(false)
+        }
+
+        private fun animateToMatrix(target: Matrix, targetScale: Float) {
+            cancelAnim()
+            val start = Matrix(matrixZoom)
+            val startScale = saveScale
+            val startTime = SystemClock.uptimeMillis()
+            val duration = 180L
+            val current = Matrix()
+            val sVals = FloatArray(9)
+            val tVals = FloatArray(9)
+            start.getValues(sVals)
+            target.getValues(tVals)
+
+            val r = object : Runnable {
+                override fun run() {
+                    val elapsed = SystemClock.uptimeMillis() - startTime
+                    val t = (elapsed.toFloat() / duration).coerceIn(0f, 1f)
+                    val ease = 1f - (1f - t) * (1f - t)
+                    val cVals = FloatArray(9) { i -> sVals[i] + (tVals[i] - sVals[i]) * ease }
+                    current.setValues(cVals)
+                    matrixZoom.set(current)
+                    imageMatrix = matrixZoom
+                    saveScale = startScale + (targetScale - startScale) * ease
+
+                    if (t < 1f) {
+                        animRunnable = this
+                        postOnAnimation(this)
+                    } else {
+                        matrixZoom.set(target)
+                        imageMatrix = matrixZoom
+                        saveScale = targetScale
+                        parent?.requestDisallowInterceptTouchEvent(saveScale > 1.05f)
+                        animRunnable = null
+                    }
+                }
+            }
+            animRunnable = r
+            postOnAnimation(r)
+        }
+
+        private fun cancelAnim() {
+            animRunnable?.let { removeCallbacks(it) }
+            animRunnable = null
+        }
+
+        private fun clampMatrix(target: Matrix = matrixZoom, scaleFactor: Float = saveScale) {
+            val d = drawable ?: return
+            val vw = width.toFloat()
+            val vh = height.toFloat()
+            val rect = RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+            target.mapRect(rect)
+
+            var dx = 0f
+            var dy = 0f
+            if (rect.width() <= vw) {
+                dx = (vw - rect.width()) * 0.5f - rect.left
+            } else {
+                if (rect.left > 0f) dx = -rect.left
+                if (rect.right < vw) dx = vw - rect.right
+            }
+
+            if (rect.height() <= vh) {
+                dy = (vh - rect.height()) * 0.5f - rect.top
+            } else {
+                if (rect.top > 0f) dy = -rect.top
+                if (rect.bottom < vh) dy = vh - rect.bottom
+            }
+
+            if (scaleFactor <= 1.02f) {
+                target.set(baseMatrix)
+            } else {
+                target.postTranslate(dx, dy)
+            }
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -2932,8 +3066,8 @@ class MainActivity : AppCompatActivity() {
             val isZoomed = saveScale > 1.05f
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelAnim()
                     last.set(event.x, event.y)
-                    isDragging = false
                     parent?.requestDisallowInterceptTouchEvent(isZoomed)
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
@@ -2943,13 +3077,13 @@ class MainActivity : AppCompatActivity() {
                     if (isZoomed && !scaleDetector.isInProgress) {
                         val dx = event.x - last.x
                         val dy = event.y - last.y
-                        if (abs(dx) > 2f || abs(dy) > 2f) {
-                            isDragging = true
+                        if (abs(dx) > 1.5f || abs(dy) > 1.5f) {
                             matrixZoom.postTranslate(dx, dy)
+                            clampMatrix()
                             imageMatrix = matrixZoom
                         }
                         parent?.requestDisallowInterceptTouchEvent(true)
-                    } else {
+                    } else if (!isZoomed) {
                         parent?.requestDisallowInterceptTouchEvent(false)
                     }
                     last.set(event.x, event.y)
@@ -2959,12 +3093,8 @@ class MainActivity : AppCompatActivity() {
                         val otherIdx = if (event.actionIndex == 0) 1 else 0
                         last.set(event.getX(otherIdx), event.getY(otherIdx))
                     }
-                    if (saveScale <= 1.05f) {
-                        resetZoom()
-                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    isDragging = false
                     if (saveScale <= 1.05f) {
                         resetZoom()
                     } else {
