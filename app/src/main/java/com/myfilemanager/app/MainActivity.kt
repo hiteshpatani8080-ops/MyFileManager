@@ -82,23 +82,25 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.ArrayList
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("my_fm_prefs", Context.MODE_PRIVATE) }
-    private val ioExecutor = Executors.newFixedThreadPool(3)
+    private val ioExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var searchRunnable: Runnable? = null
 
     private lateinit var memoryCache: LruCache<String, Bitmap>
-    private val apkIconCache = LruCache<String, Drawable>(64)
+    private val apkIconCache = LruCache<String, Drawable>(48)
     private val folderCountCache = ConcurrentHashMap<String, Int>()
     private val dateFormatter = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
     private val diskCacheDir: File by lazy { File(cacheDir, "thumbs").apply { mkdirs() } }
@@ -122,6 +124,7 @@ class MainActivity : AppCompatActivity() {
     private var audioPlayer: MediaPlayer? = null
     private var miniAudioBar: LinearLayout? = null
     private var audioSeekRunnable: Runnable? = null
+    private var pausedAudioByLifecycle = false
 
     private var transferProgressBar: LinearLayout? = null
 
@@ -251,7 +254,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
-        val cacheSizeKb = (maxMemoryKb / 8).coerceAtLeast(4096)
+        val cacheSizeKb = (maxMemoryKb / 10).coerceAtLeast(3072)
         memoryCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
             override fun sizeOf(key: String, bitmap: Bitmap): Int = bitmap.byteCount / 1024
         }
@@ -262,9 +265,45 @@ class MainActivity : AppCompatActivity() {
         loadDirectory(currentDir)
     }
 
+    override fun onPause() {
+        super.onPause()
+        searchRunnable?.let { mainHandler.removeCallbacks(it) }
+        audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
+        try {
+            val mp = audioPlayer
+            if (mp != null && mp.isPlaying) {
+                mp.pause()
+                pausedAudioByLifecycle = true
+                miniAudioBar?.findViewWithTag<TextView>("btn_play")?.text = "▶"
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pausedAudioByLifecycle) {
+            pausedAudioByLifecycle = false
+            try {
+                audioPlayer?.start()
+                miniAudioBar?.findViewWithTag<TextView>("btn_play")?.text = "⏸"
+                startAudioSeekUpdater()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_MODERATE) {
+            memoryCache.trimToSize(memoryCache.maxSize() / 2)
+            apkIconCache.trimToSize(apkIconCache.maxSize() / 2)
+        }
     }
 
     override fun onDestroy() {
@@ -595,15 +634,60 @@ class MainActivity : AppCompatActivity() {
         val mime = getMimeType(file).takeIf { it.startsWith("audio/") } ?: "audio/*"
         val title = file.nameWithoutExtension.ifEmpty { file.name }
 
+        val targetDir = when (toneType) {
+            RingtoneManager.TYPE_NOTIFICATION -> Environment.DIRECTORY_NOTIFICATIONS
+            RingtoneManager.TYPE_ALARM -> Environment.DIRECTORY_ALARMS
+            else -> Environment.DIRECTORY_RINGTONES
+        }
+
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val idProj = arrayOf(MediaStore.Audio.Media._ID)
+            val toneValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.IS_RINGTONE, toneType == RingtoneManager.TYPE_RINGTONE)
+                put(MediaStore.Audio.Media.IS_NOTIFICATION, toneType == RingtoneManager.TYPE_NOTIFICATION)
+                put(MediaStore.Audio.Media.IS_ALARM, toneType == RingtoneManager.TYPE_ALARM)
+            }
+
+            resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                idProj,
+                "${MediaStore.MediaColumns.DATA}=?",
+                arrayOf(file.absolutePath),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val uri = Uri.withAppendedPath(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        cursor.getLong(0).toString()
+                    )
+                    resolver.update(uri, toneValues, null, null)
+                    return uri
+                }
+            }
+
+            resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                idProj,
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf(file.name, "%$targetDir%"),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val uri = Uri.withAppendedPath(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        cursor.getLong(0).toString()
+                    )
+                    resolver.update(uri, toneValues, null, null)
+                    return uri
+                }
+            }
+
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
                 put(MediaStore.Audio.Media.TITLE, title)
                 put(MediaStore.Audio.Media.MIME_TYPE, mime)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_RINGTONES)
-                put(MediaStore.Audio.Media.IS_RINGTONE, toneType == RingtoneManager.TYPE_RINGTONE)
-                put(MediaStore.Audio.Media.IS_NOTIFICATION, toneType == RingtoneManager.TYPE_NOTIFICATION)
-                put(MediaStore.Audio.Media.IS_ALARM, toneType == RingtoneManager.TYPE_ALARM)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, targetDir)
+                putAll(toneValues)
             }
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out ->
@@ -861,7 +945,7 @@ class MainActivity : AppCompatActivity() {
             clipToPadding = false
             overScrollMode = View.OVER_SCROLL_NEVER
             setHasFixedSize(true)
-            setItemViewCacheSize(16)
+            setItemViewCacheSize(12)
         }
         fileAdapter = FileAdapter()
         updateRecyclerLayoutManager()
@@ -1670,9 +1754,21 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 targets.forEach { it.deleteRecursively() }
+                val deletedPaths = targets.map { it.absolutePath }.toSet()
+                allCategoryFiles = allCategoryFiles.filterNot { it.absolutePath in deletedPaths }
+                displayedFiles.removeAll { it.absolutePath in deletedPaths }
                 sheet.dismiss()
                 exitSelectionMode()
-                loadDirectory(currentDir)
+                if (isCategoryView && activeCategoryName != null) {
+                    val cat = activeCategoryName!!
+                    tvTitle.text = cat
+                    tvPath.text = formatItemCount(displayedFiles.size)
+                    tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                    fileAdapter.notifyDataSetChanged()
+                    openCategory(cat)
+                } else {
+                    loadDirectory(currentDir)
+                }
                 Toast.makeText(this@MainActivity, "Deleted", Toast.LENGTH_SHORT).show()
             }
         }
@@ -1990,7 +2086,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                mainHandler.postDelayed(searchRunnable!!, 300L)
+                mainHandler.postDelayed(searchRunnable!!, 350L)
             }
         })
 
@@ -2350,6 +2446,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun releaseAudioPlayer() {
+        pausedAudioByLifecycle = false
         audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
         audioSeekRunnable = null
         try {
@@ -2360,6 +2457,35 @@ class MainActivity : AppCompatActivity() {
         audioPlayer = null
         miniAudioBar?.let { rootContainer.removeView(it) }
         miniAudioBar = null
+    }
+
+    private fun startAudioSeekUpdater() {
+        audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
+        val seekBar = miniAudioBar?.findViewWithTag<SeekBar>("seek_bar") ?: return
+        val tvTime = miniAudioBar?.findViewWithTag<TextView>("tv_time") ?: return
+        val mp = audioPlayer ?: return
+
+        fun formatMs(ms: Int): String {
+            val sec = (ms / 1000).coerceAtLeast(0)
+            return String.format(Locale.getDefault(), "%d:%02d", sec / 60, sec % 60)
+        }
+
+        val updater = object : Runnable {
+            override fun run() {
+                try {
+                    if (mp.isPlaying) {
+                        val pos = mp.currentPosition
+                        seekBar.progress = pos
+                        tvTime.text = formatMs(pos)
+                    }
+                } catch (_: Exception) {
+                }
+                audioSeekRunnable = this
+                mainHandler.postDelayed(this, 600L)
+            }
+        }
+        audioSeekRunnable = updater
+        mainHandler.post(updater)
     }
 
     private fun showMiniAudioPlayer(file: File) {
@@ -2381,6 +2507,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnPlay = TextView(this).apply {
+            tag = "btn_play"
             text = "⏸"
             textSize = 16f
             setTextColor(Color.parseColor("#EC407A"))
@@ -2400,10 +2527,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val seekBar = SeekBar(this).apply {
+            tag = "seek_bar"
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         val tvTime = TextView(this).apply {
+            tag = "tv_time"
             text = "0:00"
             textSize = 11f
             setTextColor(textSecondary())
@@ -2449,22 +2578,7 @@ class MainActivity : AppCompatActivity() {
                     seekBar.max = player.duration.coerceAtLeast(1)
                     player.start()
                     btnPlay.text = "⏸"
-                    val updater = object : Runnable {
-                        override fun run() {
-                            try {
-                                if (player.isPlaying) {
-                                    val pos = player.currentPosition
-                                    seekBar.progress = pos
-                                    tvTime.text = formatMs(pos)
-                                }
-                            } catch (_: Exception) {
-                            }
-                            audioSeekRunnable = this
-                            mainHandler.postDelayed(this, 500L)
-                        }
-                    }
-                    audioSeekRunnable = updater
-                    mainHandler.post(updater)
+                    startAudioSeekUpdater()
                 }
                 setOnCompletionListener {
                     btnPlay.text = "▶"
@@ -2486,10 +2600,12 @@ class MainActivity : AppCompatActivity() {
             try {
                 if (mp.isPlaying) {
                     mp.pause()
+                    pausedAudioByLifecycle = false
                     btnPlay.text = "▶"
                 } else {
                     mp.start()
                     btnPlay.text = "⏸"
+                    startAudioSeekUpdater()
                 }
             } catch (_: Exception) {
             }
@@ -2540,18 +2656,86 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun shareSelected() {
-        val first = selectedFiles.firstOrNull() ?: return
-        try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.provider", first)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = getMimeType(first)
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun extractZipFile(zipFile: File) {
+        val targetDir = File(zipFile.parentFile, zipFile.nameWithoutExtension.ifEmpty { "Extracted" })
+        ioExecutor.execute {
+            try {
+                val targetCanonical = targetDir.canonicalPath
+                var extractedCount = 0
+
+                ZipInputStream(FileInputStream(zipFile).buffered()).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val outFile = File(targetDir, entry.name)
+                        val outCanonical = outFile.canonicalPath
+                        if (!outCanonical.startsWith(targetCanonical + File.separator) && outCanonical != targetCanonical) {
+                            throw SecurityException("Blocked unsafe ZIP entry: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos ->
+                                zis.copyTo(fos, bufferSize = 64 * 1024)
+                            }
+                            extractedCount++
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        "Extracted $extractedCount files to ${targetDir.name}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    if (!isCategoryView) {
+                        loadDirectory(currentDir)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Extract failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
-            startActivity(Intent.createChooser(intent, "Send via"))
+        }
+    }
+
+    private fun shareSelected() {
+        val files = selectedFiles.filter { it.isFile }
+        if (files.isEmpty()) {
+            Toast.makeText(this, "Select at least one file to share", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            if (files.size == 1) {
+                val first = files.first()
+                val uri = FileProvider.getUriForFile(this, "$packageName.provider", first)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = getMimeType(first)
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Send via"))
+            } else {
+                val uris = ArrayList<Uri>(files.size)
+                val mimeTypes = mutableSetOf<String>()
+                files.forEach { f ->
+                    uris.add(FileProvider.getUriForFile(this, "$packageName.provider", f))
+                    mimeTypes.add(getMimeType(f))
+                }
+                val sharedMime = if (mimeTypes.size == 1) mimeTypes.first() else "*/*"
+                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = sharedMime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Send ${files.size} files via"))
+            }
         } catch (e: Exception) {
-            Toast.makeText(this, "Cannot share: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Cannot share: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2694,7 +2878,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (_: Exception) {
                 }
-                if (dialog.isShowing) mainHandler.postDelayed(this, 400L)
+                if (dialog.isShowing) mainHandler.postDelayed(this, 500L)
             }
         }
 
@@ -2865,6 +3049,29 @@ class MainActivity : AppCompatActivity() {
         }
         if (ext in allAudioExts) {
             showMiniAudioPlayer(file)
+            return
+        }
+        if (ext == "zip") {
+            AlertDialog.Builder(this)
+                .setTitle(file.name)
+                .setItems(arrayOf("Extract here", "Open with")) { _, which ->
+                    if (which == 0) {
+                        extractZipFile(file)
+                    } else {
+                        try {
+                            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/zip")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(Intent.createChooser(intent, "Open with"))
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+                .show()
             return
         }
         try {
@@ -3455,6 +3662,7 @@ class MainActivity : AppCompatActivity() {
                             holder.icon.setImageBitmap(memBmp)
                         } else {
                             ioExecutor.execute {
+                                if (holder.icon.tag != file.absolutePath) return@execute
                                 val bmp = getCachedThumbnail(file, isVid)
                                 if (bmp != null) {
                                     runOnUiThread {
@@ -3487,6 +3695,7 @@ class MainActivity : AppCompatActivity() {
                                 holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                                 holder.icon.setImageResource(android.R.drawable.ic_menu_save)
                                 ioExecutor.execute {
+                                    if (holder.icon.tag != file.absolutePath) return@execute
                                     val res = renderPdfPreviewWithLock(file)
                                     if (res.isLocked) {
                                         prefs.edit().putBoolean(lockKey, true).apply()
@@ -3520,6 +3729,7 @@ class MainActivity : AppCompatActivity() {
                             holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
                             holder.icon.setImageResource(R.drawable.ic_cat_docs)
                             ioExecutor.execute {
+                                if (holder.icon.tag != file.absolutePath) return@execute
                                 val bmp = renderTxtPreview(file)
                                 if (bmp != null) {
                                     memoryCache.put(memKey, bmp)
@@ -3541,6 +3751,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             holder.icon.setImageResource(R.drawable.ic_cat_apks)
                             ioExecutor.execute {
+                                if (holder.icon.tag != file.absolutePath) return@execute
                                 val apkDrawable = getApkIcon(file)
                                 if (apkDrawable != null) {
                                     apkIconCache.put(file.absolutePath, apkDrawable)
