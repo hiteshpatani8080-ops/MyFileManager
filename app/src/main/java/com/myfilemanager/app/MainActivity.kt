@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -30,6 +31,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -39,6 +41,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.format.Formatter
 import android.text.style.ForegroundColorSpan
 import android.util.LruCache
 import android.util.Size
@@ -60,6 +63,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -72,6 +76,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -120,6 +125,7 @@ class MainActivity : AppCompatActivity() {
 
     private val allVideoExts = setOf("mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "ts", "m4v")
     private val allAudioExts = setOf("mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "amr")
+    private val textViewerExts = setOf("txt", "json", "log", "xml", "csv", "md", "kt", "java", "py", "html")
 
     private var audioPlayer: MediaPlayer? = null
     private var miniAudioBar: LinearLayout? = null
@@ -127,6 +133,8 @@ class MainActivity : AppCompatActivity() {
     private var pausedAudioByLifecycle = false
 
     private var transferProgressBar: LinearLayout? = null
+    private var tvStorageSummary: TextView? = null
+    private var pbStorageBar: ProgressBar? = null
 
     private data class PdfPreviewResult(
         val bitmap: Bitmap? = null,
@@ -284,6 +292,7 @@ class MainActivity : AppCompatActivity() {
         checkStoragePermission()
         buildUI()
         setContentView(rootContainer)
+        refreshStorageBar()
         loadDirectory(currentDir)
     }
 
@@ -304,6 +313,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshStorageBar()
         if (pausedAudioByLifecycle) {
             pausedAudioByLifecycle = false
             try {
@@ -359,6 +369,22 @@ class MainActivity : AppCompatActivity() {
     private fun formatItemCount(count: Int): String =
         if (count == 1) "1 item" else "$count items"
 
+    private fun refreshStorageBar() {
+        val tv = tvStorageSummary ?: return
+        val pb = pbStorageBar ?: return
+        try {
+            val stat = StatFs(Environment.getExternalStorageDirectory().absolutePath)
+            val total = stat.totalBytes.coerceAtLeast(1L)
+            val avail = stat.availableBytes.coerceAtLeast(0L)
+            val used = (total - avail).coerceAtLeast(0L)
+            val pct = ((used * 100f) / total).toInt().coerceIn(0, 100)
+            pb.progress = pct
+            tv.text = "Used ${Formatter.formatFileSize(this, used)} / ${Formatter.formatFileSize(this, total)} ($pct%)"
+        } catch (_: Exception) {
+            tv.text = "Storage info unavailable"
+        }
+    }
+
     private fun getExtBadgeColor(ext: String): Int {
         return when (ext.lowercase(Locale.ROOT)) {
             in allVideoExts -> Color.parseColor("#00ACC1")
@@ -389,6 +415,59 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun showApkInfoDialog(file: File) {
+        val pm = packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_META_DATA
+        } else {
+            0
+        }
+        val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+        val appInfo = pkgInfo?.applicationInfo?.apply {
+            sourceDir = file.absolutePath
+            publicSourceDir = file.absolutePath
+        }
+        val label = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: file.name
+        val pkgName = pkgInfo?.packageName ?: "Unknown"
+        val versionName = pkgInfo?.versionName ?: "Unknown"
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo?.longVersionCode?.toString() ?: "Unknown"
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo?.versionCode?.toString() ?: "Unknown"
+        }
+        val sizeStr = Formatter.formatFileSize(this, file.length())
+
+        AlertDialog.Builder(this)
+            .setTitle(label)
+            .setMessage(
+                "Package: $pkgName\n" +
+                    "Version: $versionName ($versionCode)\n" +
+                    "Size: $sizeStr\n" +
+                    "File: ${file.name}"
+            )
+            .setPositiveButton("Install") { _, _ ->
+                try {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Install failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNeutralButton("Share") { _, _ ->
+                selectedFiles.clear()
+                selectedFiles.add(file)
+                shareSelected()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun renderTxtPreview(file: File): Bitmap? {
@@ -438,6 +517,182 @@ class MainActivity : AppCompatActivity() {
                 PdfPreviewResult()
             }
         }
+    }
+
+    private fun showTextFileViewer(file: File) {
+        val content = try {
+            file.inputStream().bufferedReader().use { reader ->
+                val chars = CharArray(64 * 1024)
+                val read = reader.read(chars)
+                if (read <= 0) "" else String(chars, 0, read)
+            }
+        } catch (e: Exception) {
+            "Could not read file: ${e.message}"
+        }
+
+        val scroll = ScrollView(this).apply {
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val tv = TextView(this).apply {
+            text = content.ifEmpty { "(Empty file)" }
+            textSize = 12f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E0E0E0"))
+            setTextIsSelectable(true)
+        }
+        scroll.addView(tv)
+
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Open with") { _, _ ->
+                try {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "text/plain")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Open with"))
+                } catch (_: Exception) {
+                }
+            }
+            .show()
+    }
+
+    private fun showPdfViewerDialog(file: File) {
+        val fd = try {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Cannot open PDF: ${e.message}", Toast.LENGTH_LONG).show()
+            return
+        }
+        val renderer = try {
+            PdfRenderer(fd)
+        } catch (_: Exception) {
+            fd.close()
+            Toast.makeText(this, "PDF is locked or unsupported", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (renderer.pageCount <= 0) {
+            renderer.close()
+            fd.close()
+            Toast.makeText(this, "PDF has no pages", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(14), dp(12), dp(10))
+            setBackgroundColor(Color.parseColor("#16161E"))
+        }
+        val tvPageInfo = TextView(this).apply {
+            textColor = Color.WHITE
+            textSize = 15f
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnJump = TextView(this).apply {
+            text = "Jump"
+            setTextColor(Color.parseColor("#64B5F6"))
+            paint.isFakeBoldText = true
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+            setPadding(dp(10), dp(4), dp(6), dp(4))
+            setOnClickListener { dialog.dismiss() }
+        }
+        topBar.addView(tvPageInfo)
+        topBar.addView(btnJump)
+        topBar.addView(btnClose)
+        root.addView(topBar)
+
+        val imgView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        root.addView(imgView)
+
+        val navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(10), dp(12), dp(14))
+            setBackgroundColor(Color.parseColor("#16161E"))
+        }
+        var currentPage = 0
+        fun renderPage(index: Int) {
+            val safeIndex = index.coerceIn(0, renderer.pageCount - 1)
+            currentPage = safeIndex
+            ioExecutor.execute {
+                val bmp = try {
+                    renderer.openPage(safeIndex).use { page ->
+                        val w = resources.displayMetrics.widthPixels.coerceAtLeast(720)
+                        val h = ((w.toFloat() / page.width.coerceAtLeast(1)) * page.height).toInt().coerceAtLeast(1)
+                        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+                            eraseColor(Color.WHITE)
+                            page.render(this, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        }
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                runOnUiThread {
+                    if (bmp != null) imgView.setImageBitmap(bmp)
+                    tvPageInfo.text = "${file.name}  (${currentPage + 1}/${renderer.pageCount})"
+                }
+            }
+        }
+
+        val btnPrev = Button(this).apply {
+            text = "Prev"
+            setOnClickListener { if (currentPage > 0) renderPage(currentPage - 1) }
+        }
+        val btnNext = Button(this).apply {
+            text = "Next"
+            setOnClickListener { if (currentPage < renderer.pageCount - 1) renderPage(currentPage + 1) }
+        }
+        navBar.addView(btnPrev)
+        navBar.addView(btnNext)
+        root.addView(navBar)
+
+        btnJump.setOnClickListener {
+            val input = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                hint = "1 .. ${renderer.pageCount}"
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Jump to page")
+                .setView(input)
+                .setPositiveButton("Go") { _, _ ->
+                    val target = input.text.toString().toIntOrNull()
+                    if (target != null && target in 1..renderer.pageCount) {
+                        renderPage(target - 1)
+                    } else {
+                        Toast.makeText(this, "Enter 1 to ${renderer.pageCount}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        dialog.setOnDismissListener {
+            try { renderer.close() } catch (_: Exception) {}
+            try { fd.close() } catch (_: Exception) {}
+        }
+
+        renderPage(0)
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     private fun applyFavSubtitle(file: File, baseText: String): CharSequence {
@@ -750,6 +1005,66 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun stopLiveWallpaper() {
+        prefs.edit().remove("video_wallpaper_path").apply()
+        try {
+            WallpaperManager.getInstance(this).clear()
+            Toast.makeText(this, "Live wallpaper cleared", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
+            } catch (e: Exception) {
+                Toast.makeText(this, "Could not stop wallpaper: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun exportVaultBackupZip() {
+        val vaultFiles = vaultDir.listFiles() ?: emptyArray()
+        if (vaultFiles.isEmpty()) {
+            Toast.makeText(this, "Vault is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val outDir = File(Environment.getExternalStorageDirectory(), "Download").apply { mkdirs() }
+        val backupZip = File(outDir, "Vault_Backup_${System.currentTimeMillis()}.zip")
+
+        val progressDialog = AlertDialog.Builder(this)
+            .setTitle("Backing up Vault")
+            .setMessage("Creating ZIP backup...")
+            .setCancelable(false)
+            .create()
+        progressDialog.show()
+
+        ioExecutor.execute {
+            var count = 0
+            try {
+                ZipOutputStream(FileOutputStream(backupZip).buffered()).use { zos ->
+                    fun addEntry(f: File, base: String) {
+                        val entryName = if (base.isEmpty()) f.name else "$base/${f.name}"
+                        if (f.isDirectory) {
+                            f.listFiles()?.forEach { addEntry(it, entryName) }
+                        } else {
+                            zos.putNextEntry(ZipEntry(entryName))
+                            FileInputStream(f).use { it.copyTo(zos, bufferSize = 64 * 1024) }
+                            zos.closeEntry()
+                            count++
+                        }
+                    }
+                    vaultFiles.forEach { addEntry(it, "") }
+                }
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    Toast.makeText(this, "Vault backup saved ($count files) in Download", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    progressDialog.dismiss()
+                    Toast.makeText(this, "Backup failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private fun buildUI() {
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -784,10 +1099,11 @@ class MainActivity : AppCompatActivity() {
             paint.isFakeBoldText = true
         }
         tvPath = TextView(this).apply {
-            text = currentDir.absolutePath
+            text = ""
             textSize = 12f
             setTextColor(textSecondary())
             maxLines = 1
+            visibility = View.GONE
         }
         titleBox.addView(tvTitle)
         titleBox.addView(tvPath)
@@ -851,13 +1167,15 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnPasteHere = TextView(this).apply {
-            text = "CHOOSE FOLDER"
+            text = "PASTE HERE"
             setTextColor(Color.parseColor("#64B5F6"))
             paint.isFakeBoldText = true
             setPadding(dp(12), dp(4), dp(12), dp(4))
             setOnClickListener {
                 val items = clipboardFiles.toList()
-                if (items.isNotEmpty()) openDestinationPicker(items, isCutMode)
+                if (items.isNotEmpty()) {
+                    pasteClipboard(currentDir, isCutMode)
+                }
             }
         }
         val btnCancelPaste = TextView(this).apply {
@@ -886,6 +1204,36 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(4), dp(10), dp(6))
         }
+
+        val storageCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(surfaceColor())
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        tvStorageSummary = TextView(this).apply {
+            textSize = 12f
+            setTextColor(textSecondary())
+            paint.isFakeBoldText = true
+        }
+        pbStorageBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#2196F3"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#263238"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(7)
+            ).apply { topMargin = dp(6) }
+        }
+        storageCard.addView(tvStorageSummary)
+        storageCard.addView(pbStorageBar)
+        typeSection.addView(storageCard)
 
         val tvTypeLabel = TextView(this).apply {
             text = "Categories"
@@ -1010,6 +1358,7 @@ class MainActivity : AppCompatActivity() {
             typeSection.visibility = View.VISIBLE
             btnBack.visibility = View.GONE
             tvTitle.text = "Storage"
+            refreshStorageBar()
             loadDirectory(Environment.getExternalStorageDirectory())
         })
         rootContainer.addView(bottomNavBar)
@@ -1022,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         bottomActionBar.addView(createActionBtn("↗", "Send", textPrimary()) { shareSelected() })
-        bottomActionBar.addView(createActionBtn("📁", "Move", textPrimary()) {
+        bottomActionBar.addView(createActionBtn("✂", "Cut", textPrimary()) {
             val targets = selectedFiles.toList()
             exitSelectionMode()
             openDestinationPicker(targets, moveMode = true)
@@ -1080,7 +1429,7 @@ class MainActivity : AppCompatActivity() {
     private fun applyDocTabFilter() {
         val filtered = allCategoryFiles.filter { matchesDocTab(it, activeDocTab) }
         displayedFiles = filtered.toMutableList()
-        tvPath.text = formatItemCount(displayedFiles.size)
+        tvPath.visibility = View.GONE
         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
         fileAdapter.notifyDataSetChanged()
     }
@@ -1198,9 +1547,10 @@ class MainActivity : AppCompatActivity() {
         updateRecyclerLayoutManager()
         docTabsScroll.visibility = View.GONE
         tvEmptyState.visibility = View.GONE
-        tvPath.text = dir.absolutePath
+        tvPath.visibility = View.GONE
         val isRoot = dir == Environment.getExternalStorageDirectory() && activeTab == "storage"
         typeSection.visibility = if (isRoot) View.VISIBLE else View.GONE
+        if (isRoot) refreshStorageBar()
         btnBack.visibility = if (isRoot) View.GONE else View.VISIBLE
         if (!isSelectionMode) {
             bottomNavBar.visibility = View.VISIBLE
@@ -1229,7 +1579,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadRecentFiles() {
         updateRecyclerLayoutManager()
         tvEmptyState.visibility = View.GONE
-        tvPath.text = "Recent files"
+        tvPath.visibility = View.GONE
         ioExecutor.execute {
             val result = mutableListOf<File>()
             scanQuick(Environment.getExternalStorageDirectory(), result, 2)
@@ -1261,6 +1611,7 @@ class MainActivity : AppCompatActivity() {
         btnBack.visibility = View.VISIBLE
         bottomNavBar.visibility = View.GONE
         tvEmptyState.visibility = View.GONE
+        tvPath.visibility = View.GONE
         docTabsScroll.visibility = if (cat == "Docs") View.VISIBLE else View.GONE
         if (cat == "Docs") {
             activeDocTab = "All"
@@ -1274,7 +1625,6 @@ class MainActivity : AppCompatActivity() {
             allCategoryFiles = favs.map { File(it) }.filter { it.exists() }
             displayedFiles = allCategoryFiles.toMutableList()
             tvTitle.text = "Favourites"
-            tvPath.text = formatItemCount(displayedFiles.size)
             tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
             fileAdapter.notifyDataSetChanged()
             return
@@ -1304,7 +1654,6 @@ class MainActivity : AppCompatActivity() {
                         if (activeCategoryName != "Camera") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
-                        tvPath.text = "${displayedFiles.size} photos"
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                         fileAdapter.notifyDataSetChanged()
                     }
@@ -1323,39 +1672,30 @@ class MainActivity : AppCompatActivity() {
                 tvTitle.text = "Screenshots"
                 ioExecutor.execute {
                     val found = mutableListOf<File>()
-
                     screenshotDirs.filter { it.exists() }.forEach { dir ->
                         dir.listFiles()?.forEach { f ->
-                            if (f.isFile && imgExts.contains(f.extension.lowercase(Locale.ROOT))) {
-                                found.add(f)
-                            }
+                            if (f.isFile && imgExts.contains(f.extension.lowercase(Locale.ROOT))) found.add(f)
                         }
                     }
-
                     screenRecDirs.filter { it.exists() }.forEach { dir ->
                         dir.listFiles()?.forEach { f ->
-                            val ext = f.extension.lowercase(Locale.ROOT)
-                            if (f.isFile && ext == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
                                 found.add(f)
                             }
                         }
                     }
-
                     listOf(File(root, "DCIM"), File(root, "Movies")).filter { it.exists() }.forEach { dir ->
                         dir.listFiles()?.forEach { f ->
-                            val ext = f.extension.lowercase(Locale.ROOT)
-                            if (f.isFile && ext == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
                                 found.add(f)
                             }
                         }
                     }
-
                     val sorted = filterAndSort(found.distinctBy { it.absolutePath })
                     runOnUiThread {
                         if (activeCategoryName != "Screenshots") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
-                        tvPath.text = formatItemCount(displayedFiles.size)
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                         fileAdapter.notifyDataSetChanged()
                     }
@@ -1387,7 +1727,6 @@ class MainActivity : AppCompatActivity() {
                         if (activeCategoryName != "Recorder") return@runOnUiThread
                         allCategoryFiles = sorted
                         displayedFiles = sorted.toMutableList()
-                        tvPath.text = "${displayedFiles.size} videos"
                         tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                         fileAdapter.notifyDataSetChanged()
                     }
@@ -1395,7 +1734,7 @@ class MainActivity : AppCompatActivity() {
             }
             else -> {
                 val exts = when (cat) {
-                    "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp")
+                    "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp", "json", "log", "md")
                     "Images" -> setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
                     "Videos" -> allVideoExts
                     "Music" -> allAudioExts
@@ -1439,7 +1778,6 @@ class MainActivity : AppCompatActivity() {
                             applyDocTabFilter()
                         } else {
                             displayedFiles = sorted.toMutableList()
-                            tvPath.text = formatItemCount(displayedFiles.size)
                             tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                             fileAdapter.notifyDataSetChanged()
                         }
@@ -1525,6 +1863,9 @@ class MainActivity : AppCompatActivity() {
         val singleAudio = selectedFiles.singleOrNull()?.takeIf {
             !it.isDirectory && it.extension.lowercase(Locale.ROOT) in allAudioExts
         }
+        val singleApk = selectedFiles.singleOrNull()?.takeIf {
+            !it.isDirectory && it.extension.equals("apk", ignoreCase = true)
+        }
 
         popup.menu.add("Copy")
         if (!isVaultView) {
@@ -1534,6 +1875,7 @@ class MainActivity : AppCompatActivity() {
         }
         popup.menu.add(if (isFavView) "Remove from favourites" else "Add to favourites")
         if (singleAudio != null) popup.menu.add("Set as ringtone")
+        if (singleApk != null) popup.menu.add("APK info")
         if (singleFolder != null) {
             popup.menu.add("Change folder icon")
             if (getFolderCustomIconFile(singleFolder) != null) {
@@ -1541,6 +1883,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (selectedFiles.size == 1) popup.menu.add("Rename")
+        if (selectedFiles.size > 1) popup.menu.add("Batch rename")
         popup.menu.add("Compress")
         if (selectedFiles.size == 1) popup.menu.add("Details")
 
@@ -1549,7 +1892,11 @@ class MainActivity : AppCompatActivity() {
                 "Copy" -> {
                     val targets = selectedFiles.toList()
                     exitSelectionMode()
-                    openDestinationPicker(targets, moveMode = false)
+                    clipboardFiles = targets
+                    isCutMode = false
+                    tvPasteInfo.text = "${formatItemCount(targets.size)} ready to paste"
+                    pasteBanner.visibility = View.VISIBLE
+                    Toast.makeText(this, "Copied to clipboard — choose folder or tap Paste here", Toast.LENGTH_SHORT).show()
                 }
                 "Make private" -> moveSelectedToVault()
                 "Remove from vault" -> {
@@ -1561,6 +1908,12 @@ class MainActivity : AppCompatActivity() {
                     if (singleAudio != null) {
                         exitSelectionMode()
                         setAudioAsRingtone(singleAudio)
+                    }
+                }
+                "APK info" -> {
+                    if (singleApk != null) {
+                        exitSelectionMode()
+                        showApkInfoDialog(singleApk)
                     }
                 }
                 "Add to favourites" -> {
@@ -1598,6 +1951,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 "Rename" -> showRenameDialog(selectedFiles.first())
+                "Batch rename" -> showBatchRenameDialog(selectedFiles.toList())
                 "Compress" -> compressSelected()
                 "Details" -> showDetailsDialog(selectedFiles.first())
             }
@@ -1609,17 +1963,93 @@ class MainActivity : AppCompatActivity() {
     private fun showTopOverflowMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add("New Folder")
+        popup.menu.add("Large & Duplicate Finder")
         popup.menu.add("Icon Pack")
         popup.menu.add("Private Vault")
+        if (currentDir == vaultDir) {
+            popup.menu.add("Backup Vault (ZIP)")
+        }
+        if (prefs.getString("video_wallpaper_path", null) != null) {
+            popup.menu.add("Stop Live Wallpaper")
+        }
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "New Folder" -> showCreateFolderDialog()
+                "Large & Duplicate Finder" -> showLargeAndDuplicateFinder()
                 "Icon Pack" -> showIconPackDialog()
                 "Private Vault" -> openVault()
+                "Backup Vault (ZIP)" -> exportVaultBackupZip()
+                "Stop Live Wallpaper" -> stopLiveWallpaper()
             }
             true
         }
         popup.show()
+    }
+
+    private fun showLargeAndDuplicateFinder() {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Scanning storage...")
+            .setMessage("Finding large (>100 MB) and duplicate files...")
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        ioExecutor.execute {
+            val allFiles = mutableListOf<File>()
+            scanQuick(Environment.getExternalStorageDirectory(), allFiles, 4)
+            val filesOnly = allFiles.filter { it.isFile }
+            val largeFiles = filesOnly.filter { it.length() >= 100L * 1024 * 1024 }
+                .sortedByDescending { it.length() }
+                .take(15)
+            val dupGroups = filesOnly.groupBy { "${it.name.lowercase(Locale.ROOT)}_${it.length()}" }
+                .values.filter { it.size > 1 }
+                .take(10)
+
+            val summary = buildString {
+                append("Large files (100MB+): ${largeFiles.size}\n")
+                largeFiles.take(5).forEach {
+                    append("• ${it.name} (${Formatter.formatFileSize(this@MainActivity, it.length())})\n")
+                }
+                append("\nDuplicate sets: ${dupGroups.size}\n")
+                dupGroups.take(5).forEach { grp ->
+                    append("• ${grp.first().name} x${grp.size}\n")
+                }
+            }
+            runOnUiThread {
+                dialog.dismiss()
+                AlertDialog.Builder(this)
+                    .setTitle("Storage Finder")
+                    .setMessage(summary.ifBlank { "No large or duplicate files found." })
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun showBatchRenameDialog(targets: List<File>) {
+        val input = EditText(this).apply { hint = "Prefix (e.g. Vacation)" }
+        AlertDialog.Builder(this)
+            .setTitle("Batch Rename (${targets.size} items)")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ ->
+                val prefix = input.text.toString().trim()
+                if (prefix.isEmpty()) return@setPositiveButton
+                var renamed = 0
+                targets.sortedBy { it.name.lowercase(Locale.ROOT) }.forEachIndexed { idx, file ->
+                    val parent = file.parentFile ?: return@forEachIndexed
+                    val num = String.format(Locale.ROOT, "%02d", idx + 1)
+                    val newName = if (file.isDirectory) "${prefix}_$num" else {
+                        val ext = file.extension
+                        if (ext.isNotEmpty()) "${prefix}_$num.$ext" else "${prefix}_$num"
+                    }
+                    if (file.renameTo(File(parent, newName))) renamed++
+                }
+                exitSelectionMode()
+                loadDirectory(currentDir)
+                Toast.makeText(this, "Renamed $renamed items", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showFeatureSettingsSheet() {
@@ -1672,6 +2102,10 @@ class MainActivity : AppCompatActivity() {
             useFingerprintForVault = !useFingerprintForVault
             Toast.makeText(this, "Fingerprint Unlock ${if (useFingerprintForVault) "Enabled" else "Disabled"}", Toast.LENGTH_SHORT).show()
             sheet.dismiss()
+        })
+        container.addView(sheetOptionRow("Backup Vault to ZIP", false) {
+            sheet.dismiss()
+            exportVaultBackupZip()
         })
 
         container.addView(sheetSectionTitle("Filter"))
@@ -1803,10 +2237,10 @@ class MainActivity : AppCompatActivity() {
                 displayedFiles.removeAll { it.absolutePath in deletedPaths }
                 sheet.dismiss()
                 exitSelectionMode()
+                refreshStorageBar()
                 if (isCategoryView && activeCategoryName != null) {
                     val cat = activeCategoryName!!
                     tvTitle.text = cat
-                    tvPath.text = formatItemCount(displayedFiles.size)
                     tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
                     fileAdapter.notifyDataSetChanged()
                     openCategory(cat)
@@ -2190,7 +2624,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showDetailsDialog(file: File) {
-        val sizeStr = android.text.format.Formatter.formatFileSize(this, file.length())
+        val sizeStr = Formatter.formatFileSize(this, file.length())
         val dateStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
         val ext = file.extension.uppercase(Locale.ROOT).ifEmpty { "FOLDER" }
         AlertDialog.Builder(this)
@@ -2207,6 +2641,7 @@ class MainActivity : AppCompatActivity() {
 
         val rootDir = Environment.getExternalStorageDirectory()
         var browsedDir = if (currentDir == vaultDir) rootDir else if (currentDir.isDirectory) currentDir else rootDir
+        var pickerShowHidden = false
         val isVaultDecryptOut = moveMode && files.any { it.absolutePath.startsWith(vaultDir.absolutePath) }
 
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -2228,13 +2663,19 @@ class MainActivity : AppCompatActivity() {
         val tvHeading = TextView(this).apply {
             text = when {
                 isVaultDecryptOut -> "Decrypt and save to..."
-                moveMode -> "Move to"
+                moveMode -> "Cut to"
                 else -> "Copy to"
             }
             textSize = 18f
             setTextColor(Color.WHITE)
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnToggleHidden = TextView(this).apply {
+            text = "Show hidden"
+            textSize = 12f
+            setTextColor(Color.parseColor("#9E9E9E"))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         val btnNewFolder = TextView(this).apply {
             text = "+ New folder"
@@ -2243,6 +2684,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(6), dp(4), dp(6))
         }
         header.addView(tvHeading)
+        header.addView(btnToggleHidden)
         header.addView(btnNewFolder)
         container.addView(header)
 
@@ -2281,11 +2723,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshFolders = {
-            tvPathPicker.text = browsedDir.absolutePath
+            val rel = browsedDir.absolutePath.removePrefix(rootDir.absolutePath).trim('/')
+            tvPathPicker.text = if (rel.isEmpty()) "Storage" else "Storage > ${rel.replace('/', '>')}"
             folders.clear()
-            val list = browsedDir.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase(Locale.ROOT) }
+            val list = browsedDir.listFiles()
+                ?.filter { it.isDirectory && (pickerShowHidden || !it.name.startsWith(".")) }
+                ?.sortedBy { it.name.lowercase(Locale.ROOT) }
             if (list != null) folders.addAll(list)
             adapter.notifyDataSetChanged()
+        }
+
+        btnToggleHidden.setOnClickListener {
+            pickerShowHidden = !pickerShowHidden
+            btnToggleHidden.text = if (pickerShowHidden) "Hide hidden" else "Show hidden"
+            btnToggleHidden.setTextColor(
+                if (pickerShowHidden) Color.parseColor("#64B5F6") else Color.parseColor("#9E9E9E")
+            )
+            refreshFolders()
         }
 
         btnNewFolder.setOnClickListener {
@@ -2310,8 +2764,8 @@ class MainActivity : AppCompatActivity() {
         val btnPaste = Button(this).apply {
             text = when {
                 isVaultDecryptOut -> "Remove"
-                moveMode -> "Move"
-                else -> "Paste"
+                moveMode -> "Cut here"
+                else -> "Paste here"
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
@@ -2473,11 +2927,12 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = if (isVaultOut) "Removed 100%" else "${if (isMove) "Moved" else "Copied"} 100%"
                 mainHandler.postDelayed({ barView.visibility = View.GONE }, 900L)
 
+                val destLabel = if (targetDir == Environment.getExternalStorageDirectory()) "Storage" else targetDir.name
                 val msg = when {
                     successCount > 0 && failCount == 0 && isVaultOut ->
-                        "Moved files to ${if (targetDir == Environment.getExternalStorageDirectory()) "Internal shared storage" else targetDir.name} successfully"
+                        "Moved files to $destLabel"
                     successCount > 0 && failCount == 0 ->
-                        if (isMove) "Moved ${formatItemCount(successCount)}" else "Copied ${formatItemCount(successCount)}"
+                        if (isMove) "Moved ${formatItemCount(successCount)} to $destLabel" else "Copied ${formatItemCount(successCount)} to $destLabel"
                     successCount > 0 ->
                         "Done $successCount, failed $failCount (${lastError ?: "check storage"})"
                     else ->
@@ -2485,8 +2940,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 if (targetDir != vaultDir) {
-                    tvTitle.text = if (targetDir == Environment.getExternalStorageDirectory()) "Storage" else targetDir.name
+                    tvTitle.text = destLabel
                 }
+                refreshStorageBar()
                 loadDirectory(targetDir)
             }
         }
@@ -2677,26 +3133,45 @@ class MainActivity : AppCompatActivity() {
         if (selectedFiles.isEmpty()) return
         val targets = selectedFiles.toList()
         val zipFile = File(currentDir, "Archive_${System.currentTimeMillis()}.zip")
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Compressing...")
+            .setView(pb)
+            .setCancelable(false)
+            .create()
+        dlg.show()
+
         ioExecutor.execute {
             try {
-                ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                val totalFiles = targets.count { it.isFile }.coerceAtLeast(1)
+                var done = 0
+                ZipOutputStream(FileOutputStream(zipFile).buffered()).use { zos ->
                     targets.forEach { f ->
                         if (f.isFile) {
                             FileInputStream(f).use { fis ->
                                 zos.putNextEntry(ZipEntry(f.name))
-                                fis.copyTo(zos)
+                                fis.copyTo(zos, bufferSize = 64 * 1024)
                                 zos.closeEntry()
                             }
+                            done++
+                            val pct = ((done * 100f) / totalFiles).toInt().coerceIn(1, 100)
+                            runOnUiThread { pb.progress = pct }
                         }
                     }
                 }
                 runOnUiThread {
+                    dlg.dismiss()
                     exitSelectionMode()
                     loadDirectory(currentDir)
                     Toast.makeText(this, "Compressed to ${zipFile.name}", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    dlg.dismiss()
                     Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -2705,10 +3180,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun extractZipFile(zipFile: File) {
         val targetDir = File(zipFile.parentFile, zipFile.nameWithoutExtension.ifEmpty { "Extracted" })
+        val totalBytes = zipFile.length().coerceAtLeast(1L)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+        }
+        val tvPct = TextView(this).apply {
+            text = "Extracting... 0%"
+            setTextColor(Color.WHITE)
+        }
+        val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10)).apply {
+                topMargin = dp(8)
+            }
+        }
+        box.addView(tvPct)
+        box.addView(pb)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(zipFile.name)
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        dlg.show()
+
         ioExecutor.execute {
             try {
                 val targetCanonical = targetDir.canonicalPath
                 var extractedCount = 0
+                var readBytes = 0L
 
                 ZipInputStream(FileInputStream(zipFile).buffered()).use { zis ->
                     var entry = zis.nextEntry
@@ -2723,9 +3224,20 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             outFile.parentFile?.mkdirs()
                             FileOutputStream(outFile).use { fos ->
-                                zis.copyTo(fos, bufferSize = 64 * 1024)
+                                val buf = ByteArray(64 * 1024)
+                                var n = zis.read(buf)
+                                while (n > 0) {
+                                    fos.write(buf, 0, n)
+                                    readBytes += n
+                                    n = zis.read(buf)
+                                }
                             }
                             extractedCount++
+                            val pct = ((readBytes * 100f) / totalBytes).toInt().coerceIn(1, 99)
+                            runOnUiThread {
+                                pb.progress = pct
+                                tvPct.text = "Extracting... $pct% ($extractedCount files)"
+                            }
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
@@ -2733,6 +3245,8 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 runOnUiThread {
+                    pb.progress = 100
+                    dlg.dismiss()
                     Toast.makeText(
                         this,
                         "Extracted $extractedCount files to ${targetDir.name}",
@@ -2744,6 +3258,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread {
+                    dlg.dismiss()
                     Toast.makeText(this, "Extract failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
@@ -3098,6 +3613,18 @@ class MainActivity : AppCompatActivity() {
             showMiniAudioPlayer(file)
             return
         }
+        if (ext == "apk") {
+            showApkInfoDialog(file)
+            return
+        }
+        if (ext == "pdf") {
+            showPdfViewerDialog(file)
+            return
+        }
+        if (ext in textViewerExts) {
+            showTextFileViewer(file)
+            return
+        }
         if (ext == "zip") {
             AlertDialog.Builder(this)
                 .setTitle(file.name)
@@ -3123,11 +3650,7 @@ class MainActivity : AppCompatActivity() {
         }
         try {
             val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-            val mime = when (ext) {
-                "pdf" -> "application/pdf"
-                "apk" -> "application/vnd.android.package-archive"
-                else -> getMimeType(file)
-            }
+            val mime = getMimeType(file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -3137,6 +3660,25 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun showExifDialog(file: File) {
+        val info = try {
+            val exif = ExifInterface(file.absolutePath)
+            val w = exif.getAttribute(ExifInterface.TAG_IMAGE_WIDTH) ?: "?"
+            val h = exif.getAttribute(ExifInterface.TAG_IMAGE_LENGTH) ?: "?"
+            val make = exif.getAttribute(ExifInterface.TAG_MAKE) ?: "-"
+            val model = exif.getAttribute(ExifInterface.TAG_MODEL) ?: "-"
+            val dt = exif.getAttribute(ExifInterface.TAG_DATETIME) ?: "-"
+            "Resolution: ${w}x$h\nCamera: $make $model\nDate: $dt\nSize: ${Formatter.formatFileSize(this, file.length())}"
+        } catch (_: Exception) {
+            "Size: ${Formatter.formatFileSize(this, file.length())}\nPath: ${file.absolutePath}"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setMessage(info)
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun showMiImageViewer(images: List<File>, startIndex: Int) {
@@ -3161,6 +3703,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        val rotations = IntArray(images.size)
+
         val pager = ViewPager2(this).apply {
             offscreenPageLimit = 1
             layoutParams = FrameLayout.LayoutParams(
@@ -3184,6 +3728,7 @@ class MainActivity : AppCompatActivity() {
                     val iv = holder.itemView as ZoomableImageView
                     val file = images[position]
                     val ext = file.extension.lowercase(Locale.ROOT)
+                    iv.rotation = rotations[position].toFloat()
                     iv.resetZoom()
                     if (ext == "gif" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         try {
@@ -3219,29 +3764,21 @@ class MainActivity : AppCompatActivity() {
             selectedFiles.add(f)
             shareSelected()
         })
+        bottomBar.addView(createActionBtn("↻", "Rotate", Color.WHITE) {
+            val idx = pager.currentItem
+            rotations[idx] = (rotations[idx] + 90) % 360
+            pager.adapter?.notifyItemChanged(idx)
+        })
         bottomBar.addView(createActionBtn("🖼", "Wallpaper", Color.WHITE) {
             setImageWallpaper(images[pager.currentItem])
-        })
-        bottomBar.addView(createActionBtn("✏️", "Edit", Color.WHITE) {
-            val f = images[pager.currentItem]
-            try {
-                val uri = FileProvider.getUriForFile(this, "$packageName.provider", f)
-                val editIntent = Intent(Intent.ACTION_EDIT).apply {
-                    setDataAndType(uri, "image/*")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(editIntent, "Edit with"))
-            } catch (_: Exception) {
-                Toast.makeText(this, "No editor app found", Toast.LENGTH_SHORT).show()
-            }
         })
         bottomBar.addView(createActionBtn("🗑", "Delete", Color.parseColor("#FF5252")) {
             val f = images[pager.currentItem]
             dialog.dismiss()
             showMiDeleteBottomSheet(listOf(f))
         })
-        bottomBar.addView(createActionBtn("⋯", "More", Color.WHITE) {
-            showDetailsDialog(images[pager.currentItem])
+        bottomBar.addView(createActionBtn("EXIF", "Info", Color.WHITE) {
+            showExifDialog(images[pager.currentItem])
         })
         root.addView(bottomBar)
 
@@ -3273,6 +3810,7 @@ class MainActivity : AppCompatActivity() {
             tvEmptyState.visibility = View.GONE
             activeTab = "storage"
             tvTitle.text = "Storage"
+            refreshStorageBar()
             loadDirectory(root)
         } else if (currentDir != root && currentDir.parentFile != null) {
             loadDirectory(currentDir.parentFile!!)
@@ -3661,7 +4199,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 holder.sub.compoundDrawablePadding = 0
                 holder.sub.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0)
-                val sizeStr = android.text.format.Formatter.formatFileSize(this@MainActivity, file.length())
+                val sizeStr = Formatter.formatFileSize(this@MainActivity, file.length())
                 if (extUpper.isNotEmpty() && extUpper.length <= 5) {
                     holder.badge.text = extUpper
                     holder.badge.background = GradientDrawable().apply {
