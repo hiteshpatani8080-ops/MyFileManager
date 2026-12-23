@@ -76,7 +76,6 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.exifinterface.media.ExifInterface
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -3663,17 +3662,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showExifDialog(file: File) {
-        val info = try {
-            val exif = ExifInterface(file.absolutePath)
-            val w = exif.getAttribute(ExifInterface.TAG_IMAGE_WIDTH) ?: "?"
-            val h = exif.getAttribute(ExifInterface.TAG_IMAGE_LENGTH) ?: "?"
-            val make = exif.getAttribute(ExifInterface.TAG_MAKE) ?: "-"
-            val model = exif.getAttribute(ExifInterface.TAG_MODEL) ?: "-"
-            val dt = exif.getAttribute(ExifInterface.TAG_DATETIME) ?: "-"
-            "Resolution: ${w}x$h\nCamera: $make $model\nDate: $dt\nSize: ${Formatter.formatFileSize(this, file.length())}"
-        } catch (_: Exception) {
-            "Size: ${Formatter.formatFileSize(this, file.length())}\nPath: ${file.absolutePath}"
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val resText = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "${bounds.outWidth}x${bounds.outHeight}"
+        } else {
+            "Unknown"
         }
+        val dateStr = SimpleDateFormat("dd/MM/yyyy hh:mm a", Locale.getDefault()).format(Date(file.lastModified()))
+        val info = "Resolution: $resText\n" +
+            "Size: ${Formatter.formatFileSize(this, file.length())}\n" +
+            "Modified: $dateStr\n" +
+            "Path: ${file.absolutePath}"
         AlertDialog.Builder(this)
             .setTitle(file.name)
             .setMessage(info)
