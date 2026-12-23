@@ -2711,6 +2711,13 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+                override fun onPageSelected(position: Int) {
+                    val rvChild = getChildAt(0) as? RecyclerView
+                    val holder = rvChild?.findViewHolderForAdapterPosition(position)
+                    (holder?.itemView as? ZoomableImageView)?.resetZoom()
+                }
+            })
             setCurrentItem(startIndex, false)
         }
         root.addView(pager)
@@ -2785,31 +2792,45 @@ class MainActivity : AppCompatActivity() {
         private val matrixZoom = Matrix()
         private var saveScale = 1f
         private val last = PointF()
+        private var isDragging = false
+
         private val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                var factor = detector.scaleFactor
                 val orig = saveScale
-                saveScale = (saveScale * factor).coerceIn(1f, 4f)
-                if (saveScale > 1.02f && scaleType != ScaleType.MATRIX) {
+                saveScale = (saveScale * detector.scaleFactor).coerceIn(1f, 4f)
+                if (saveScale <= 1.02f) {
+                    resetZoom()
+                    return true
+                }
+                if (scaleType != ScaleType.MATRIX) {
                     scaleType = ScaleType.MATRIX
                 }
-                factor = saveScale / orig
+                val factor = saveScale / orig
                 matrixZoom.postScale(factor, factor, detector.focusX, detector.focusY)
                 imageMatrix = matrixZoom
                 return true
             }
         })
+
         private val gestureDetector = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 onSingleTap()
                 return true
             }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (saveScale > 1.2f) {
+                if (saveScale > 1.15f) {
                     resetZoom()
                 } else {
                     scaleType = ScaleType.MATRIX
                     saveScale = 2.5f
+                    matrixZoom.reset()
                     matrixZoom.setScale(2.5f, 2.5f, e.x, e.y)
                     imageMatrix = matrixZoom
                 }
@@ -2823,22 +2844,61 @@ class MainActivity : AppCompatActivity() {
 
         fun resetZoom() {
             saveScale = 1f
+            isDragging = false
             matrixZoom.reset()
-            imageMatrix = matrixZoom
             scaleType = ScaleType.FIT_CENTER
+            imageMatrix = matrixZoom
+            parent?.requestDisallowInterceptTouchEvent(false)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             gestureDetector.onTouchEvent(event)
             scaleDetector.onTouchEvent(event)
+
             val isZoomed = saveScale > 1.05f
-            parent?.requestDisallowInterceptTouchEvent(isZoomed)
-            if (event.action == MotionEvent.ACTION_MOVE && isZoomed && !scaleDetector.isInProgress) {
-                matrixZoom.postTranslate(event.x - last.x, event.y - last.y)
-                imageMatrix = matrixZoom
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    last.set(event.x, event.y)
+                    isDragging = false
+                    parent?.requestDisallowInterceptTouchEvent(isZoomed)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isZoomed && !scaleDetector.isInProgress) {
+                        val dx = event.x - last.x
+                        val dy = event.y - last.y
+                        if (abs(dx) > 2f || abs(dy) > 2f) {
+                            isDragging = true
+                            matrixZoom.postTranslate(dx, dy)
+                            imageMatrix = matrixZoom
+                        }
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    last.set(event.x, event.y)
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (event.pointerCount <= 2) {
+                        val otherIdx = if (event.actionIndex == 0) 1 else 0
+                        last.set(event.getX(otherIdx), event.getY(otherIdx))
+                    }
+                    if (saveScale <= 1.05f) {
+                        resetZoom()
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    if (saveScale <= 1.05f) {
+                        resetZoom()
+                    } else {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
             }
-            last.set(event.x, event.y)
-            return isZoomed || event.action == MotionEvent.ACTION_DOWN
+            return true
         }
     }
 
