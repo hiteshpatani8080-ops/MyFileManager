@@ -593,7 +593,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#16161E"))
         }
         val tvPageInfo = TextView(this).apply {
-            textColor = Color.WHITE
+            setTextColor(Color.WHITE)
             textSize = 15f
             paint.isFakeBoldText = true
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
