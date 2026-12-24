@@ -691,8 +691,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showApkInfoDialog(file: File) {
-        if (!file.exists()) {
-            Toast.makeText(this, "APK file not found", Toast.LENGTH_SHORT).show()
+        if (!file.exists() || !file.canRead()) {
+            Toast.makeText(this, "APK file not readable", Toast.LENGTH_SHORT).show()
             return
         }
         val pm = packageManager
@@ -701,12 +701,20 @@ class MainActivity : AppCompatActivity() {
         } else {
             0
         }
-        val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, flags)
+        val pkgInfo = try {
+            pm.getPackageArchiveInfo(file.absolutePath, flags)
+        } catch (_: Exception) {
+            null
+        }
         val appInfo = pkgInfo?.applicationInfo?.apply {
             sourceDir = file.absolutePath
             publicSourceDir = file.absolutePath
         }
-        val label = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: file.name
+        val label = try {
+            appInfo?.let { pm.getApplicationLabel(it).toString() } ?: file.name
+        } catch (_: Exception) {
+            file.name
+        }
         val pkgName = pkgInfo?.packageName
         val versionName = pkgInfo?.versionName ?: "Unknown"
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -724,8 +732,6 @@ class MainActivity : AppCompatActivity() {
                     @Suppress("DEPRECATION")
                     pm.getPackageInfo(pkgName, 0)
                 }
-            } catch (_: PackageManager.NameNotFoundException) {
-                null
             } catch (_: Exception) {
                 null
             }
@@ -733,29 +739,19 @@ class MainActivity : AppCompatActivity() {
             null
         }
 
-        val isAlreadyInstalled = installedInfo != null
-        val actionLabel = if (isAlreadyInstalled) "Update" else "Install"
-        val installedLine = if (installedInfo != null) {
-            val curVer = installedInfo.versionName ?: "Unknown"
-            "\nInstalled: $curVer"
-        } else {
-            ""
-        }
+        val actionLabel = if (installedInfo != null) "Update" else "Install"
+        val installedLine = installedInfo?.let { "\nInstalled: ${it.versionName ?: "Unknown"}" } ?: ""
         val sizeStr = Formatter.formatFileSize(this, file.length())
 
         AlertDialog.Builder(this)
             .setTitle(label)
             .setMessage(
-                "Package: ${pkgName ?: "Invalid APK"}\n" +
+                "Package: ${pkgName ?: "Check APK / Split APK"}\n" +
                     "Version: $versionName ($versionCode)$installedLine\n" +
                     "Size: $sizeStr\n" +
                     "File: ${file.name}"
             )
             .setPositiveButton(actionLabel) { _, _ ->
-                if (pkgName.isNullOrBlank()) {
-                    Toast.makeText(this, "Invalid or corrupted APK file", Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
-                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
                     Toast.makeText(this, "Allow \"Install unknown apps\" for File Manager", Toast.LENGTH_LONG).show()
                     try {
@@ -765,20 +761,34 @@ class MainActivity : AppCompatActivity() {
                             }
                         )
                     } catch (_: Exception) {
-                        startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
+                        try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
+                        } catch (_: Exception) {
+                            Toast.makeText(this, "Cannot open unknown apps settings", Toast.LENGTH_SHORT).show()
+                        }
                     }
                     return@setPositiveButton
                 }
                 try {
-                    val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+                    val authority = "$packageName.provider"
+                    val uri = FileProvider.getUriForFile(this, authority, file)
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
+                    pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).forEach { resolveInfo ->
+                        grantUriPermission(
+                            resolveInfo.activityInfo.packageName,
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
                     startActivity(intent)
+                } catch (e: IllegalArgumentException) {
+                    Toast.makeText(this, "FileProvider path mismatch — check provider_paths.xml", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
-                    Toast.makeText(this, "$actionLabel failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "$actionLabel failed: ${e.message ?: "APK error"}", Toast.LENGTH_LONG).show()
                 }
             }
             .setNeutralButton("Share") { _, _ ->
@@ -5074,4 +5084,3 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
-
