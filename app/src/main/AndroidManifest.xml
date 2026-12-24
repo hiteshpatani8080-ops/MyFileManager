@@ -9,6 +9,9 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!-- APK Install / Update Permission -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Wallpaper & System Settings Permissions -->
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission
@@ -29,7 +32,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android:intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
@@ -246,7 +249,7 @@
             android:roundIcon="@mipmap/ic_launcher_brown"
             android:targetActivity=".MainActivity">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
+                <action android:name="android:intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
