@@ -7,8 +7,8 @@
     <group
         android:pivotX="54"
         android:pivotY="54"
-        android:scaleX="0.54"
-        android:scaleY="0.54">
+        android:scaleX="0.68"
+        android:scaleY="0.68">
         <!-- Back folder tab & body -->
         <path
             android:fillColor="#FFFFFF"
