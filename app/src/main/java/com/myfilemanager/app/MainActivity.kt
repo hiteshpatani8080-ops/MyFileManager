@@ -2,7 +2,6 @@ package com.myfilemanager.app
 
 import android.app.Dialog
 import android.app.WallpaperManager
-import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -985,39 +984,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun setVideoWallpaper(file: File) {
-        prefs.edit().putString("video_wallpaper_path", file.absolutePath).apply()
-        try {
-            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-                putExtra(
-                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                    ComponentName(this@MainActivity, VideoWallpaperService::class.java)
-                )
-            }
-            startActivity(intent)
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
-            } catch (e: Exception) {
-                Toast.makeText(this, "Cannot open wallpaper picker: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private fun stopLiveWallpaper() {
-        prefs.edit().remove("video_wallpaper_path").apply()
-        try {
-            WallpaperManager.getInstance(this).clear()
-            Toast.makeText(this, "Live wallpaper cleared", Toast.LENGTH_SHORT).show()
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER))
-            } catch (e: Exception) {
-                Toast.makeText(this, "Could not stop wallpaper: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
     private fun exportVaultBackupZip() {
         val vaultFiles = vaultDir.listFiles() ?: emptyArray()
         if (vaultFiles.isEmpty()) {
@@ -1969,9 +1935,6 @@ class MainActivity : AppCompatActivity() {
         if (currentDir == vaultDir) {
             popup.menu.add("Backup Vault (ZIP)")
         }
-        if (prefs.getString("video_wallpaper_path", null) != null) {
-            popup.menu.add("Stop Live Wallpaper")
-        }
         popup.setOnMenuItemClickListener { item ->
             when (item.title.toString()) {
                 "New Folder" -> showCreateFolderDialog()
@@ -1979,7 +1942,6 @@ class MainActivity : AppCompatActivity() {
                 "Icon Pack" -> showIconPackDialog()
                 "Private Vault" -> openVault()
                 "Backup Vault (ZIP)" -> exportVaultBackupZip()
-                "Stop Live Wallpaper" -> stopLiveWallpaper()
             }
             true
         }
@@ -3432,28 +3394,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val btnWallpaper = TextView(this).apply {
-            text = "WP"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            paint.isFakeBoldText = true
-            gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#88000000"))
-                cornerRadius = dp(10).toFloat()
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START
-            ).apply {
-                topMargin = dp(6)
-                leftMargin = dp(6)
-            }
-        }
-        overlay.addView(btnWallpaper)
-
         val btnClose = TextView(this).apply {
             text = "✕"
             textSize = 18f
@@ -3611,10 +3551,6 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        btnWallpaper.setOnClickListener {
-            cleanupAndDismiss()
-            setVideoWallpaper(file)
-        }
         btnClose.setOnClickListener { cleanupAndDismiss() }
         dialog.setOnDismissListener {
             hideOverlayRunnable?.let { mainHandler.removeCallbacks(it) }
