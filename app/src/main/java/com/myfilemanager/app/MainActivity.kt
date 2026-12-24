@@ -178,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         set(v) = prefs.edit().putString("launcher_icon_hex", v).apply()
 
     private var launcherAliasSuffix: String
-        get() = prefs.getString("launcher_alias_suffix", ".MainActivity.Blue") ?: ".MainActivity.Blue"
+        get() = prefs.getString("launcher_alias_suffix", ".MainActivity") ?: ".MainActivity"
         set(v) = prefs.edit().putString("launcher_alias_suffix", v).apply()
 
     private fun currentViewScopeKey(): String {
@@ -478,40 +478,40 @@ class MainActivity : AppCompatActivity() {
         val chosenPreset = findNearestPreset(hex)
         val chosenSuffix = if (useDefaultMain) ".MainActivity" else chosenPreset.aliasSuffix
 
-        if (launcherAliasSuffix == chosenSuffix) return
-
         val mainComponent = ComponentName(this, "$packageName.MainActivity")
         val aliasComponents = launcherIconPresets.map { preset ->
             ComponentName(this, "$packageName${preset.aliasSuffix}")
         }
 
+        var updatedAny = false
         try {
             val mainState = if (chosenSuffix == ".MainActivity") {
                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED
             } else {
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
-            pm.setComponentEnabledSetting(
-                mainComponent,
-                mainState,
-                PackageManager.DONT_KILL_APP
-            )
+            pm.setComponentEnabledSetting(mainComponent, mainState, PackageManager.DONT_KILL_APP)
+            updatedAny = true
+        } catch (_: Exception) {
+        }
 
-            aliasComponents.forEach { comp ->
-                val targetState = if (comp.className.endsWith(chosenSuffix)) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
-                pm.setComponentEnabledSetting(
-                    comp,
-                    targetState,
-                    PackageManager.DONT_KILL_APP
-                )
+        aliasComponents.forEach { comp ->
+            val targetState = if (comp.className.endsWith(chosenSuffix)) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
+            try {
+                pm.setComponentEnabledSetting(comp, targetState, PackageManager.DONT_KILL_APP)
+                updatedAny = true
+            } catch (_: Exception) {
+            }
+        }
+
+        if (updatedAny) {
             launcherAliasSuffix = chosenSuffix
-        } catch (e: Exception) {
-            Toast.makeText(this, "Icon update failed: ${e.message}", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(this, "Launcher aliases not present in manifest", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -775,7 +775,6 @@ class MainActivity : AppCompatActivity() {
                     val intent = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(uri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).forEach { resolveInfo ->
                         grantUriPermission(
@@ -784,7 +783,7 @@ class MainActivity : AppCompatActivity() {
                             Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
                     }
-                    startActivity(intent)
+                    startActivity(Intent.createChooser(intent, actionLabel))
                 } catch (e: IllegalArgumentException) {
                     Toast.makeText(this, "FileProvider path mismatch — check provider_paths.xml", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
