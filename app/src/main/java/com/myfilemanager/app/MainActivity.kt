@@ -1,5 +1,6 @@
 package com.myfilemanager.app
 
+import android.animation.ObjectAnimator
 import android.app.Dialog
 import android.app.WallpaperManager
 import android.content.ComponentName
@@ -20,6 +21,7 @@ import android.graphics.RectF
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -888,23 +890,28 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(btnClose)
         root.addView(topBar)
 
-        val imgView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        }
-        root.addView(imgView)
-
         val navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(10), dp(12), dp(14))
             setBackgroundColor(Color.parseColor("#16161E"))
         }
+
+        val imgView = ZoomableImageView(this) {
+            val vis = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            topBar.visibility = vis
+            navBar.visibility = vis
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        root.addView(imgView)
+
         var currentPage = 0
         fun renderPage(index: Int) {
             val safeIndex = index.coerceIn(0, renderer.pageCount - 1)
             currentPage = safeIndex
             ioExecutor.execute {
+                if (!dialog.isShowing || isFinishing || isDestroyed) return@execute
                 val bmp = try {
                     renderer.openPage(safeIndex).use { page ->
                         val w = resources.displayMetrics.widthPixels.coerceAtLeast(720)
@@ -918,7 +925,11 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
                 runOnUiThread {
-                    if (bmp != null) imgView.setImageBitmap(bmp)
+                    if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                    if (bmp != null) {
+                        imgView.setImageBitmap(bmp)
+                        imgView.resetZoom()
+                    }
                     tvPageInfo.text = "${file.name}  (${currentPage + 1}/${renderer.pageCount})"
                 }
             }
@@ -961,9 +972,9 @@ class MainActivity : AppCompatActivity() {
             try { fd.close() } catch (_: Exception) {}
         }
 
-        renderPage(0)
         dialog.setContentView(root)
         dialog.show()
+        renderPage(0)
     }
 
     private fun applyFavSubtitle(file: File, baseText: String): CharSequence {
@@ -2649,36 +2660,239 @@ class MainActivity : AppCompatActivity() {
 
     private fun openVaultWithCustomPin() {
         val savedPin = vaultPin
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            hint = if (savedPin == null) "Set new Vault PIN (4+ digits)" else "Enter Vault PIN"
+        val isSetup = savedPin.isNullOrBlank()
+        val cyan = Color.parseColor("#38BDF8")
+        val cyanDim = Color.parseColor("#6638BDF8")
+        val muted = Color.parseColor("#9FB3C8")
+
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply {
+            setCancelable(false)
+            setCanceledOnTouchOutside(false)
         }
-        AlertDialog.Builder(this)
-            .setTitle(if (savedPin == null) "Setup Private Vault PIN" else "Unlock Private Vault")
-            .setView(input)
-            .setPositiveButton("OK") { _, _ ->
-                val entered = input.text.toString()
-                if (savedPin == null) {
-                    if (entered.length >= 4) {
-                        vaultPin = entered
-                        loadDirectory(vaultDir)
-                        updateRecyclerLayoutManager()
-                        tvTitle.text = "Private Vault"
-                    } else {
-                        Toast.makeText(this, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    if (entered == savedPin) {
-                        loadDirectory(vaultDir)
-                        updateRecyclerLayoutManager()
-                        tvTitle.text = "Private Vault"
-                    } else {
-                        Toast.makeText(this, "Wrong Vault PIN", Toast.LENGTH_SHORT).show()
-                    }
-                }
+
+        var step = if (isSetup) 0 else 2 // 0=set, 1=confirm, 2=unlock
+        var firstPin = ""
+        val input = StringBuilder()
+        var locked = false
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(68), dp(24), dp(36))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xFF07131D.toInt(), 0xFF0C2030.toInt(), 0xFF050B12.toInt())
+            )
+        }
+
+        val tvTitlePin = TextView(this).apply {
+            text = if (isSetup) "Set Vault PIN" else "Enter Passcode"
+            setTextColor(Color.WHITE)
+            textSize = 24f
+            gravity = Gravity.CENTER
+        }
+        val tvSubPin = TextView(this).apply {
+            text = if (isSetup) "Enter a 4-digit PIN" else " "
+            setTextColor(muted)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(28), 0, dp(42))
+        }
+        fun dotDrawable(filled: Boolean) = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            if (filled) setColor(cyan) else {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), cyan)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+        val dots = (0 until 4).map {
+            View(this).apply {
+                val sz = dp(15)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                    marginStart = dp(12)
+                    marginEnd = dp(12)
+                }
+                background = dotDrawable(false)
+            }.also { dotsRow.addView(it) }
+        }
+
+        val btnCancel = TextView(this).apply {
+            text = "Cancel"
+            setTextColor(cyan)
+            textSize = 17f
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val btnDelete = TextView(this).apply {
+            text = "Delete"
+            setTextColor(cyan)
+            textSize = 17f
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            visibility = View.INVISIBLE
+        }
+
+        fun syncDots() {
+            val n = input.length
+            dots.forEachIndexed { i, v -> v.background = dotDrawable(i < n) }
+            btnDelete.visibility = if (n > 0) View.VISIBLE else View.INVISIBLE
+        }
+
+        fun shakeError(msg: String) {
+            locked = true
+            tvSubPin.text = msg
+            tvSubPin.setTextColor(Color.parseColor("#FF6B6B"))
+            ObjectAnimator.ofFloat(
+                dotsRow, "translationX", 0f, -22f, 22f, -16f, 16f, -8f, 8f, 0f
+            ).apply {
+                duration = 300
+                start()
+            }
+            dotsRow.postDelayed({
+                input.clear()
+                syncDots()
+                tvSubPin.setTextColor(muted)
+                locked = false
+            }, 360)
+        }
+
+        fun onDigit(d: Char) {
+            if (locked || input.length >= 4) return
+            input.append(d)
+            syncDots()
+            if (input.length == 4) {
+                val code = input.toString()
+                input.clear()
+                dotsRow.postDelayed({
+                    when (step) {
+                        0 -> {
+                            firstPin = code
+                            step = 1
+                            tvTitlePin.text = "Confirm PIN"
+                            tvSubPin.text = "Enter the same 4-digit PIN"
+                            tvSubPin.setTextColor(muted)
+                            syncDots()
+                        }
+                        1 -> {
+                            if (code == firstPin) {
+                                vaultPin = code
+                                dialog.dismiss()
+                                loadDirectory(vaultDir)
+                                updateRecyclerLayoutManager()
+                                tvTitle.text = "Private Vault"
+                            } else {
+                                step = 0
+                                firstPin = ""
+                                tvTitlePin.text = "Set Vault PIN"
+                                shakeError("PINs did not match")
+                            }
+                        }
+                        else -> {
+                            if (code == savedPin) {
+                                dialog.dismiss()
+                                loadDirectory(vaultDir)
+                                updateRecyclerLayoutManager()
+                                tvTitle.text = "Private Vault"
+                            } else {
+                                shakeError("Wrong Vault PIN")
+                            }
+                        }
+                    }
+                }, 130)
+            }
+        }
+
+        fun makeKey(label: String): TextView = TextView(this).apply {
+            text = label
+            setTextColor(cyan)
+            textSize = 30f
+            gravity = Gravity.CENTER
+            val sz = dp(78)
+            layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                marginStart = dp(14)
+                marginEnd = dp(14)
+            }
+            val circle = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x1438BDF8)
+                setStroke(dp(2), cyanDim)
+            }
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x3338BDF8), circle, null
+            )
+            setOnClickListener { onDigit(label.first()) }
+        }
+
+        fun makeRow(vararg nums: String): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(10))
+            nums.forEach { addView(makeKey(it)) }
+        }
+
+        val keypad = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(makeRow("1", "2", "3"))
+            addView(makeRow("4", "5", "6"))
+            addView(makeRow("7", "8", "9"))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, dp(10))
+                val sz = dp(78)
+                addView(View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                        marginStart = dp(14); marginEnd = dp(14)
+                    }
+                })
+                addView(makeKey("0"))
+                addView(View(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                        marginStart = dp(14); marginEnd = dp(14)
+                    }
+                })
+            })
+        }
+
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(btnCancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(btnDelete, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                gravity = Gravity.END or Gravity.BOTTOM
+            })
+        }
+
+        btnCancel.setOnClickListener {
+            input.clear()
+            dialog.dismiss()
+        }
+        btnDelete.setOnClickListener {
+            if (!locked && input.isNotEmpty()) {
+                input.deleteCharAt(input.length - 1)
+                syncDots()
+            }
+        }
+
+        root.addView(tvTitlePin)
+        root.addView(tvSubPin)
+        root.addView(dotsRow)
+        root.addView(keypad)
+        root.addView(footer)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        syncDots()
+        dialog.show()
     }
 
     private fun moveSelectedToVault() {
@@ -4061,7 +4275,15 @@ class MainActivity : AppCompatActivity() {
                             iv.setImageBitmap(BitmapFactory.decodeFile(file.absolutePath))
                         }
                     } else {
-                        val bmp = BitmapFactory.decodeFile(file.absolutePath)
+                        val dm = resources.displayMetrics
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / sample > dm.widthPixels * 2 || bounds.outHeight / sample > dm.heightPixels * 2) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
                         iv.setImageBitmap(bmp)
                     }
                 }
