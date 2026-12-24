@@ -7,12 +7,13 @@
     <group
         android:pivotX="54"
         android:pivotY="54"
-        android:scaleX="0.68"
-        android:scaleY="0.68"
-        android:translateX="24"
-        android:translateY="26">
+        android:scaleX="0.54"
+        android:scaleY="0.54">
         <path
             android:fillColor="#FFFFFF"
-            android:pathData="M25,10H10C7.25,10 5.025,12.25 5.025,15L5,45C5,47.75 7.25,50 10,50H50C52.75,50 55,47.75 55,45V20C55,17.25 52.75,15 50,15H30L25,10Z" />
+            android:pathData="M24,30 C24,26.69 26.69,24 30,24 L45,24 C47.2,24 49.2,25.1 50.4,26.9 L52.6,30.1 C53.4,31.3 54.7,32 56.1,32 L78,32 C81.31,32 84,34.69 84,38 L84,41 L42,41 C35.37,41 30,46.37 30,53 L30,76 L28,76 C25.79,76 24,74.21 24,72 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M43,46 L82,46 C85.6,46 88.3,49.3 87.6,52.8 L82.8,76.8 C82.2,79.8 79.6,82 76.5,82 L39,82 C36.24,82 34,79.76 34,77 L34,55 C34,50.03 38.03,46 43,46 Z" />
     </group>
 </vector>
