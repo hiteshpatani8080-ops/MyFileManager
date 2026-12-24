@@ -4054,6 +4054,59 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun installApk(apkFile: File) {
+        if (!apkFile.exists()) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            try {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(settingsIntent)
+                Toast.makeText(
+                    this,
+                    "Allow \"Install unknown apps\" for MyFileManager, then tap the APK again.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                Toast.makeText(this, "Cannot open install settings: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+
+        try {
+            val apkUri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        } catch (_: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle(apkFile.name)
+                .setItems(arrayOf("Open with", "Details")) { _, which ->
+                    if (which == 0) {
+                        try {
+                            val uri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(Intent.createChooser(intent, "Open with"))
+                        } catch (e: Exception) {
+                            Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        showDetailsDialog(apkFile)
+                    }
+                }
+                .show()
+        }
+    }
+
     private fun openFile(file: File) {
         if (file.isDirectory) {
             loadDirectory(file)
@@ -4078,6 +4131,10 @@ class MainActivity : AppCompatActivity() {
         }
         if (ext == "pdf") {
             showPdfViewerDialog(file)
+            return
+        }
+        if (ext == "apk") {
+            installApk(file)
             return
         }
         if (ext in textViewerExts) {
