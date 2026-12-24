@@ -1,3 +1,679 @@
+package com.myfilemanager.app
+
+import android.app.Dialog
+import android.app.WallpaperManager
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PointF
+import android.graphics.RectF
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.media.ThumbnailUtils
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.StatFs
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.text.format.Formatter
+import android.text.style.ForegroundColorSpan
+import android.util.LruCache
+import android.util.Size
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.webkit.MimeTypeMap
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import android.widget.VideoView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.ArrayList
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+
+class MainActivity : AppCompatActivity() {
+
+    private data class IconAliasPreset(
+        val label: String,
+        val hex: String,
+        val aliasSuffix: String
+    )
+
+    private val launcherIconPresets = listOf(
+        IconAliasPreset("Red", "#D32F2F", ".MainActivity.Red"),
+        IconAliasPreset("Pink", "#C2185B", ".MainActivity.Pink"),
+        IconAliasPreset("Purple", "#7B1FA2", ".MainActivity.Purple"),
+        IconAliasPreset("Deep Purple", "#512DA8", ".MainActivity.Deep_purple"),
+        IconAliasPreset("Indigo", "#303F9F", ".MainActivity.Indigo"),
+        IconAliasPreset("Blue", "#1976D2", ".MainActivity.Blue"),
+        IconAliasPreset("Light Blue", "#0288D1", ".MainActivity.Light_blue"),
+        IconAliasPreset("Cyan", "#0097A7", ".MainActivity.Cyan"),
+        IconAliasPreset("Teal", "#00796B", ".MainActivity.Teal"),
+        IconAliasPreset("Light Green", "#689F38", ".MainActivity.Light_green"),
+        IconAliasPreset("Lime", "#AFB42B", ".MainActivity.Lime"),
+        IconAliasPreset("Yellow", "#FBC02D", ".MainActivity.Yellow"),
+        IconAliasPreset("Amber", "#FFA000", ".MainActivity.Amber"),
+        IconAliasPreset("Orange", "#F57C00", ".MainActivity.Orange"),
+        IconAliasPreset("Deep Orange", "#E64A19", ".MainActivity.Deep_orange"),
+        IconAliasPreset("Brown", "#5D4037", ".MainActivity.Brown"),
+        IconAliasPreset("Blue Grey", "#455A64", ".MainActivity.Blue_grey"),
+        IconAliasPreset("Grey Black", "#212121", ".MainActivity.Grey_black")
+    )
+
+    private val prefs by lazy { getSharedPreferences("my_fm_prefs", Context.MODE_PRIVATE) }
+    private val ioExecutor = Executors.newFixedThreadPool(2)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var searchRunnable: Runnable? = null
+
+    private lateinit var memoryCache: LruCache<String, Bitmap>
+    private val apkIconCache = LruCache<String, Drawable>(48)
+    private val folderCountCache = ConcurrentHashMap<String, Int>()
+    private val dateFormatter = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+    private val diskCacheDir: File by lazy { File(cacheDir, "thumbs").apply { mkdirs() } }
+
+    private var currentDir: File = Environment.getExternalStorageDirectory()
+    private var allCategoryFiles: List<File> = emptyList()
+    private var displayedFiles: MutableList<File> = mutableListOf()
+    private val selectedFiles: MutableSet<File> = mutableSetOf()
+    private var isSelectionMode = false
+    private var isCategoryView = false
+    private var activeCategoryName: String? = null
+    private var activeDocTab = "All"
+    private var activeTab = "storage"
+
+    private var clipboardFiles: List<File> = emptyList()
+    private var isCutMode = false
+
+    private val allVideoExts = setOf("mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "ts", "m4v")
+    private val allAudioExts = setOf("mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "amr")
+    private val textViewerExts = setOf("txt", "json", "log", "xml", "csv", "md", "kt", "java", "py", "html")
+
+    private var audioPlayer: MediaPlayer? = null
+    private var miniAudioBar: LinearLayout? = null
+    private var audioSeekRunnable: Runnable? = null
+    private var pausedAudioByLifecycle = false
+
+    private var transferProgressBar: LinearLayout? = null
+    private var tvStorageSummary: TextView? = null
+    private var pbStorageBar: ProgressBar? = null
+
+    private data class PdfPreviewResult(
+        val bitmap: Bitmap? = null,
+        val isLocked: Boolean = false
+    )
+
+    private var isGridView: Boolean
+        get() = prefs.getBoolean("is_grid_view", false)
+        set(v) = prefs.edit().putBoolean("is_grid_view", v).apply()
+
+    private var launcherIconHex: String
+        get() = prefs.getString("launcher_icon_hex", "#1976D2") ?: "#1976D2"
+        set(v) = prefs.edit().putString("launcher_icon_hex", v).apply()
+
+    private var launcherAliasSuffix: String
+        get() = prefs.getString("launcher_alias_suffix", ".MainActivity.Blue") ?: ".MainActivity.Blue"
+        set(v) = prefs.edit().putString("launcher_alias_suffix", v).apply()
+
+    private fun currentViewScopeKey(): String {
+        val root = Environment.getExternalStorageDirectory()
+        return when {
+            isCategoryView && activeCategoryName != null ->
+                "cat_${activeCategoryName!!.lowercase(Locale.ROOT)}"
+            activeTab == "recent" -> "tab_recent"
+            currentDir == vaultDir -> "vault"
+            currentDir == root -> "storage_root"
+            else -> "dir_${getCacheKey(currentDir)}"
+        }
+    }
+
+    private fun isGridForCurrentScope(): Boolean {
+        val key = "grid_${currentViewScopeKey()}"
+        return if (prefs.contains(key)) prefs.getBoolean(key, false) else isGridView
+    }
+
+    private fun setGridForCurrentScope(grid: Boolean) {
+        prefs.edit().putBoolean("grid_${currentViewScopeKey()}", grid).apply()
+    }
+
+    private var sortField: String
+        get() = prefs.getString("sort_field", "name") ?: "name"
+        set(v) = prefs.edit().putString("sort_field", v).apply()
+
+    private var sortReverse: Boolean
+        get() = prefs.getBoolean("sort_reverse", false)
+        set(v) = prefs.edit().putBoolean("sort_reverse", v).apply()
+
+    private var showHidden: Boolean
+        get() = prefs.getBoolean("show_hidden", false)
+        set(v) = prefs.edit().putBoolean("show_hidden", v).apply()
+
+    private var iconMode: String
+        get() = prefs.getString("icon_mode", "3d") ?: "3d"
+        set(v) = prefs.edit().putString("icon_mode", v).apply()
+
+    private var isDarkMode: Boolean
+        get() = prefs.getBoolean("is_dark_mode", true)
+        set(v) = prefs.edit().putBoolean("is_dark_mode", v).apply()
+
+    private var useFingerprintForVault: Boolean
+        get() = prefs.getBoolean("vault_fingerprint", true)
+        set(v) = prefs.edit().putBoolean("vault_fingerprint", v).apply()
+
+    private val vaultDir: File by lazy { File(filesDir, "private_vault").apply { mkdirs() } }
+    private var vaultPin: String?
+        get() = prefs.getString("vault_pin", null)
+        set(v) = prefs.edit().putString("vault_pin", v).apply()
+
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var topBarNormal: LinearLayout
+    private lateinit var btnBack: TextView
+    private lateinit var topBarSelection: LinearLayout
+    private lateinit var tvSelectionCount: TextView
+    private lateinit var btnSelectAllPill: TextView
+    private lateinit var tvTitle: TextView
+    private lateinit var tvPath: TextView
+    private lateinit var typeSection: LinearLayout
+    private lateinit var docTabsScroll: HorizontalScrollView
+    private lateinit var docTabsRow: LinearLayout
+    private lateinit var tvEmptyState: TextView
+    private lateinit var recyclerView: RecyclerView
+    private lateinit var bottomNavBar: LinearLayout
+    private lateinit var bottomActionBar: LinearLayout
+    private lateinit var pasteBanner: LinearLayout
+    private lateinit var tvPasteInfo: TextView
+
+    private lateinit var fileAdapter: FileAdapter
+
+    private var pendingIconTargetFolder: File? = null
+
+    private fun folderIconKey(dir: File): String = "folder_icon_${getCacheKey(dir)}"
+
+    private fun getFolderCustomIconFile(dir: File): File? {
+        if (!dir.isDirectory) return null
+        val relName = prefs.getString(folderIconKey(dir), null) ?: return null
+        val f = File(filesDir, relName)
+        return if (f.exists()) f else null
+    }
+
+    private fun setFolderCustomIcon(dir: File, sourceFile: File) {
+        val iconName = "folder_icon_${getCacheKey(dir)}.png"
+        val outFile = File(filesDir, iconName)
+        sourceFile.inputStream().use { input ->
+            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        }
+        prefs.edit().putString(folderIconKey(dir), iconName).apply()
+    }
+
+    private fun clearFolderCustomIcon(dir: File) {
+        val relName = prefs.getString(folderIconKey(dir), null)
+        if (relName != null) {
+            File(filesDir, relName).delete()
+        }
+        prefs.edit().remove(folderIconKey(dir)).apply()
+    }
+
+    private val pickCustomIconLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val targetFolder = pendingIconTargetFolder
+                val tempFile = File(cacheDir, "picked_icon_temp.png")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                }
+                if (targetFolder != null && targetFolder.isDirectory) {
+                    setFolderCustomIcon(targetFolder, tempFile)
+                    pendingIconTargetFolder = null
+                    memoryCache.remove("folder_icon_${targetFolder.absolutePath}")
+                    fileAdapter.notifyDataSetChanged()
+                    Toast.makeText(this, "Icon updated for ${targetFolder.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    val outFile = File(filesDir, "custom_folder_icon.png")
+                    tempFile.copyTo(outFile, overwrite = true)
+                    memoryCache.remove("global_custom_folder_icon")
+                    iconMode = "custom"
+                    fileAdapter.notifyDataSetChanged()
+                    Toast.makeText(this, "Custom folder icon applied!", Toast.LENGTH_SHORT).show()
+                }
+                tempFile.delete()
+            } catch (e: Exception) {
+                pendingIconTargetFolder = null
+                Toast.makeText(this, "Failed to load icon: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            pendingIconTargetFolder = null
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        AppCompatDelegate.setDefaultNightMode(
+            if (isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
+        super.onCreate(savedInstanceState)
+
+        val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
+        val cacheSizeKb = (maxMemoryKb / 10).coerceAtLeast(3072)
+        memoryCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int = bitmap.byteCount / 1024
+        }
+
+        checkStoragePermission()
+        buildUI()
+        setContentView(rootContainer)
+        refreshStorageBar()
+        loadDirectory(currentDir)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        searchRunnable?.let { mainHandler.removeCallbacks(it) }
+        audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
+        try {
+            val mp = audioPlayer
+            if (mp != null && mp.isPlaying) {
+                mp.pause()
+                pausedAudioByLifecycle = true
+                miniAudioBar?.findViewWithTag<TextView>("btn_play")?.text = "▶"
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStorageBar()
+        if (pausedAudioByLifecycle) {
+            pausedAudioByLifecycle = false
+            try {
+                audioPlayer?.start()
+                miniAudioBar?.findViewWithTag<TextView>("btn_play")?.text = "⏸"
+                startAudioSeekUpdater()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        audioSeekRunnable?.let { mainHandler.removeCallbacks(it) }
+        searchRunnable?.let { mainHandler.removeCallbacks(it) }
+        memoryCache.trimToSize((memoryCache.maxSize() * 0.75f).toInt())
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_MODERATE) {
+            memoryCache.trimToSize(memoryCache.maxSize() / 2)
+            apkIconCache.trimToSize(apkIconCache.maxSize() / 2)
+        }
+    }
+
+    override fun onDestroy() {
+        releaseAudioPlayer()
+        searchRunnable?.let { mainHandler.removeCallbacks(it) }
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun checkStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+        }
+    }
+
+    private fun bgColor() = if (isDarkMode) Color.parseColor("#000000") else Color.parseColor("#F5F5F5")
+    private fun surfaceColor() = if (isDarkMode) Color.parseColor("#16161E") else Color.parseColor("#FFFFFF")
+    private fun textPrimary() = if (isDarkMode) Color.parseColor("#FFFFFF") else Color.parseColor("#111111")
+    private fun textSecondary() = if (isDarkMode) Color.parseColor("#9E9E9E") else Color.parseColor("#666666")
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
+
+    private fun formatItemCount(count: Int): String =
+        if (count == 1) "1 item" else "$count items"
+
+    private fun refreshStorageBar() {
+        val tv = tvStorageSummary ?: return
+        val pb = pbStorageBar ?: return
+        try {
+            val stat = StatFs(Environment.getExternalStorageDirectory().absolutePath)
+            val total = stat.totalBytes.coerceAtLeast(1L)
+            val avail = stat.availableBytes.coerceAtLeast(0L)
+            val used = (total - avail).coerceAtLeast(0L)
+            val pct = ((used * 100f) / total).toInt().coerceIn(0, 100)
+            pb.progress = pct
+            tv.text = "Used ${Formatter.formatFileSize(this, used)} / ${Formatter.formatFileSize(this, total)} ($pct%)"
+        } catch (_: Exception) {
+            tv.text = "Storage info unavailable"
+        }
+    }
+
+    private fun getExtBadgeColor(ext: String): Int {
+        return when (ext.lowercase(Locale.ROOT)) {
+            in allVideoExts -> Color.parseColor("#00ACC1")
+            "gif" -> Color.parseColor("#AB47BC")
+            "jpg", "jpeg", "png", "webp", "bmp" -> Color.parseColor("#43A047")
+            in allAudioExts -> Color.parseColor("#EC407A")
+            "pdf" -> Color.parseColor("#E53935")
+            "zip", "rar", "7z", "tar", "gz" -> Color.parseColor("#FB8C00")
+            "apk" -> Color.parseColor("#7CB342")
+            else -> Color.parseColor("#546E7A")
+        }
+    }
+
+    private fun getCacheKey(file: File): String {
+        val raw = "${file.absolutePath}_${file.lastModified()}_${file.length()}"
+        val md = MessageDigest.getInstance("MD5")
+        return md.digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun colorDistSq(c1: Int, c2: Int): Int {
+        val dr = Color.red(c1) - Color.red(c2)
+        val dg = Color.green(c1) - Color.green(c2)
+        val db = Color.blue(c1) - Color.blue(c2)
+        return dr * dr + dg * dg + db * db
+    }
+
+    private fun findNearestPreset(hex: String): IconAliasPreset {
+        val target = try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            Color.parseColor("#1976D2")
+        }
+        return launcherIconPresets.minByOrNull { preset ->
+            colorDistSq(target, Color.parseColor(preset.hex))
+        } ?: launcherIconPresets[5]
+    }
+
+    private fun createColorSwatchDrawable(hex: String, sizeDp: Int = 20): Drawable {
+        val parsed = try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            Color.parseColor("#1976D2")
+        }
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(parsed)
+            setSize(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
+    private fun applyNearestLauncherAlias(hex: String, useDefaultMain: Boolean = false) {
+        val pm = packageManager
+        val chosenPreset = findNearestPreset(hex)
+        val chosenSuffix = if (useDefaultMain) ".MainActivity" else chosenPreset.aliasSuffix
+
+        if (launcherAliasSuffix == chosenSuffix) return
+
+        val mainComponent = ComponentName(this, "$packageName.MainActivity")
+        val aliasComponents = launcherIconPresets.map { preset ->
+            ComponentName(this, "$packageName${preset.aliasSuffix}")
+        }
+
+        try {
+            val mainState = if (chosenSuffix == ".MainActivity") {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            pm.setComponentEnabledSetting(
+                mainComponent,
+                mainState,
+                PackageManager.DONT_KILL_APP
+            )
+
+            aliasComponents.forEach { comp ->
+                val targetState = if (comp.className.endsWith(chosenSuffix)) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                }
+                pm.setComponentEnabledSetting(
+                    comp,
+                    targetState,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+            launcherAliasSuffix = chosenSuffix
+        } catch (e: Exception) {
+            Toast.makeText(this, "Icon update failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showAppIconColourDialog() {
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(22), dp(22), dp(24))
+            background = GradientDrawable().apply {
+                setColor(surfaceColor())
+                cornerRadii = floatArrayOf(
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+        }
+
+        val currentPreset = findNearestPreset(launcherIconHex)
+        var selectedIndex = launcherIconPresets.indexOf(currentPreset).coerceAtLeast(0)
+        var selectedDefaultMain = false
+
+        val previewCard = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(92), dp(92)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(18)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(22).toFloat()
+                setColor(Color.parseColor(launcherIconPresets[selectedIndex].hex))
+            }
+        }
+        val previewFolder = ImageView(this).apply {
+            setImageResource(R.drawable.ic_folder_3d)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER)
+        }
+        previewCard.addView(previewFolder)
+        root.addView(previewCard)
+
+        val stripHeight = dp(48)
+        val thumbWidth = dp(12)
+        val sliderStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                stripHeight
+            )
+        }
+
+        val segments = launcherIconPresets.mapIndexed { idx, preset ->
+            val seg = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, stripHeight, 1f)
+                setBackgroundColor(Color.parseColor(preset.hex))
+            }
+            val thumb = View(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    thumbWidth,
+                    stripHeight + dp(10),
+                    Gravity.CENTER
+                )
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(4).toFloat()
+                    setColor(Color.parseColor(preset.hex))
+                    setStroke(dp(2), Color.WHITE)
+                }
+                visibility = if (idx == selectedIndex) View.VISIBLE else View.GONE
+            }
+            seg.addView(thumb)
+            sliderStrip.addView(seg)
+            seg to thumb
+        }
+
+        val tvHexCode = TextView(this).apply {
+            text = launcherIconPresets[selectedIndex].hex
+            textSize = 16f
+            setTextColor(textPrimary())
+            paint.isFakeBoldText = true
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, dp(18))
+        }
+
+        fun syncSliderUI() {
+            val active = launcherIconPresets[selectedIndex]
+            (previewCard.background as? GradientDrawable)?.setColor(Color.parseColor(active.hex))
+            segments.forEachIndexed { idx, (_, thumb) ->
+                thumb.visibility = if (idx == selectedIndex) View.VISIBLE else View.GONE
+            }
+            tvHexCode.text = if (selectedDefaultMain) "DEFAULT" else active.hex
+        }
+
+        fun updateIndexFromX(x: Float) {
+            val w = sliderStrip.width.coerceAtLeast(1)
+            val fraction = (x / w.toFloat()).coerceIn(0f, 0.9999f)
+            selectedDefaultMain = false
+            selectedIndex = (fraction * launcherIconPresets.size).toInt()
+                .coerceIn(0, launcherIconPresets.lastIndex)
+            syncSliderUI()
+        }
+
+        sliderStrip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    sliderStrip.parent?.requestDisallowInterceptTouchEvent(true)
+                    updateIndexFromX(event.x)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    sliderStrip.parent?.requestDisallowInterceptTouchEvent(false)
+                    true
+                }
+                else -> false
+            }
+        }
+        root.addView(sliderStrip)
+        root.addView(tvHexCode)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        val btnDefault = Button(this).apply {
+            text = "Default"
+            setOnClickListener {
+                selectedDefaultMain = true
+                selectedIndex = 5
+                launcherIconHex = "#1976D2"
+                applyNearestLauncherAlias("#1976D2", useDefaultMain = true)
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Default icon set. Force stop app if launcher caches old icon.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        val btnCancel = Button(this).apply {
+            text = "Cancel"
+            setOnClickListener { dialog.dismiss() }
+        }
+        val btnOk = Button(this).apply {
+            text = "OK"
+            setOnClickListener {
+                val chosenHex = launcherIconPresets[selectedIndex].hex
+                launcherIconHex = chosenHex
+                applyNearestLauncherAlias(chosenHex, useDefaultMain = false)
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Icon colour updated to ${launcherIconPresets[selectedIndex].label}. Force stop if needed.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        btnRow.addView(btnDefault)
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnOk)
+        root.addView(btnRow)
+
+        dialog.setContentView(root)
+        dialog.show()
+    }
 
     private fun getApkIcon(file: File): Drawable? {
         return try {
