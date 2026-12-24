@@ -2,6 +2,7 @@ package com.myfilemanager.app
 
 import android.app.Dialog
 import android.app.WallpaperManager
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -97,6 +98,33 @@ import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
+    private data class IconAliasPreset(
+        val label: String,
+        val hex: String,
+        val aliasSuffix: String
+    )
+
+    private val launcherIconPresets = listOf(
+        IconAliasPreset("Red", "#D32F2F", ".MainActivity.Red"),
+        IconAliasPreset("Pink", "#C2185B", ".MainActivity.Pink"),
+        IconAliasPreset("Purple", "#7B1FA2", ".MainActivity.Purple"),
+        IconAliasPreset("Deep Purple", "#512DA8", ".MainActivity.Deep_purple"),
+        IconAliasPreset("Indigo", "#303F9F", ".MainActivity.Indigo"),
+        IconAliasPreset("Blue", "#1976D2", ".MainActivity.Blue"),
+        IconAliasPreset("Light Blue", "#0288D1", ".MainActivity.Light_blue"),
+        IconAliasPreset("Cyan", "#0097A7", ".MainActivity.Cyan"),
+        IconAliasPreset("Teal", "#00796B", ".MainActivity.Teal"),
+        IconAliasPreset("Light Green", "#689F38", ".MainActivity.Light_green"),
+        IconAliasPreset("Lime", "#AFB42B", ".MainActivity.Lime"),
+        IconAliasPreset("Yellow", "#FBC02D", ".MainActivity.Yellow"),
+        IconAliasPreset("Amber", "#FFA000", ".MainActivity.Amber"),
+        IconAliasPreset("Orange", "#F57C00", ".MainActivity.Orange"),
+        IconAliasPreset("Deep Orange", "#E64A19", ".MainActivity.Deep_orange"),
+        IconAliasPreset("Brown", "#5D4037", ".MainActivity.Brown"),
+        IconAliasPreset("Blue Grey", "#455A64", ".MainActivity.Blue_grey"),
+        IconAliasPreset("Grey Black", "#212121", ".MainActivity.Grey_black")
+    )
+
     private val prefs by lazy { getSharedPreferences("my_fm_prefs", Context.MODE_PRIVATE) }
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -142,6 +170,10 @@ class MainActivity : AppCompatActivity() {
     private var isGridView: Boolean
         get() = prefs.getBoolean("is_grid_view", false)
         set(v) = prefs.edit().putBoolean("is_grid_view", v).apply()
+
+    private var launcherIconHex: String
+        get() = prefs.getString("launcher_icon_hex", "#1976D2") ?: "#1976D2"
+        set(v) = prefs.edit().putString("launcher_icon_hex", v).apply()
 
     private fun currentViewScopeKey(): String {
         val root = Environment.getExternalStorageDirectory()
@@ -400,6 +432,198 @@ class MainActivity : AppCompatActivity() {
         val raw = "${file.absolutePath}_${file.lastModified()}_${file.length()}"
         val md = MessageDigest.getInstance("MD5")
         return md.digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun colorDistSq(c1: Int, c2: Int): Int {
+        val dr = Color.red(c1) - Color.red(c2)
+        val dg = Color.green(c1) - Color.green(c2)
+        val db = Color.blue(c1) - Color.blue(c2)
+        return dr * dr + dg * dg + db * db
+    }
+
+    private fun findNearestPreset(hex: String): IconAliasPreset {
+        val target = try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            Color.parseColor("#1976D2")
+        }
+        return launcherIconPresets.minByOrNull { preset ->
+            colorDistSq(target, Color.parseColor(preset.hex))
+        } ?: launcherIconPresets[5]
+    }
+
+    private fun createColorSwatchDrawable(hex: String, sizeDp: Int = 20): Drawable {
+        val parsed = try {
+            Color.parseColor(hex)
+        } catch (_: Exception) {
+            Color.parseColor("#1976D2")
+        }
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(parsed)
+            setSize(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
+    private fun applyNearestLauncherAlias(hex: String, useDefaultMain: Boolean = false) {
+        val pm = packageManager
+        val chosenSuffix = if (useDefaultMain) ".MainActivity" else findNearestPreset(hex).aliasSuffix
+
+        val mainComponent = ComponentName(this, "$packageName.MainActivity")
+        val aliasComponents = launcherIconPresets.map { preset ->
+            ComponentName(this, "$packageName${preset.aliasSuffix}")
+        }
+
+        try {
+            val mainState = if (chosenSuffix == ".MainActivity") {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            pm.setComponentEnabledSetting(
+                mainComponent,
+                mainState,
+                PackageManager.DONT_KILL_APP
+            )
+
+            aliasComponents.forEach { comp ->
+                val targetState = if (comp.className.endsWith(chosenSuffix)) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                }
+                pm.setComponentEnabledSetting(
+                    comp,
+                    targetState,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Icon update failed: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showAppIconColourDialog() {
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(24))
+            background = GradientDrawable().apply {
+                setColor(surfaceColor())
+                cornerRadii = floatArrayOf(dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), 0f, 0f, 0f, 0f)
+            }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        val tvHeading = TextView(this).apply {
+            text = "App icon colour"
+            textSize = 19f
+            setTextColor(textPrimary())
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val previewCircle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            background = createColorSwatchDrawable(launcherIconHex, 26)
+        }
+        headerRow.addView(tvHeading)
+        headerRow.addView(previewCircle)
+        root.addView(headerRow)
+
+        val currentPreset = findNearestPreset(launcherIconHex)
+        var selectedHex = currentPreset.hex
+        var selectedDefaultMain = false
+
+        val grid = GridLayout(this).apply {
+            columnCount = 6
+            useDefaultMargins = false
+        }
+        val swatchViews = mutableListOf<Pair<View, IconAliasPreset>>()
+
+        fun refreshSwatchBorders() {
+            swatchViews.forEach { (view, preset) ->
+                val isSelected = !selectedDefaultMain && preset.hex.equals(selectedHex, ignoreCase = true)
+                view.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(preset.hex))
+                    setStroke(
+                        dp(if (isSelected) 3 else 1),
+                        if (isSelected) Color.WHITE else Color.parseColor("#55FFFFFF")
+                    )
+                }
+                view.scaleX = if (isSelected) 1.12f else 1f
+                view.scaleY = if (isSelected) 1.12f else 1f
+            }
+            previewCircle.background = createColorSwatchDrawable(selectedHex, 26)
+        }
+
+        launcherIconPresets.forEach { preset ->
+            val circle = View(this).apply {
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = dp(40)
+                    height = dp(40)
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dp(6), dp(6), dp(6), dp(6))
+                }
+                setOnClickListener {
+                    selectedDefaultMain = false
+                    selectedHex = preset.hex
+                    refreshSwatchBorders()
+                }
+            }
+            swatchViews.add(circle to preset)
+            grid.addView(circle)
+        }
+        refreshSwatchBorders()
+        root.addView(grid)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(18), 0, 0)
+        }
+        val btnDefault = Button(this).apply {
+            text = "Default"
+            setOnClickListener {
+                selectedDefaultMain = true
+                launcherIconHex = "#1976D2"
+                applyNearestLauncherAlias("#1976D2", useDefaultMain = true)
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Default icon set. Force stop app if launcher caches old icon.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        val btnCancel = Button(this).apply {
+            text = "Cancel"
+            setOnClickListener { dialog.dismiss() }
+        }
+        val btnApply = Button(this).apply {
+            text = "OK"
+            setOnClickListener {
+                launcherIconHex = selectedHex
+                applyNearestLauncherAlias(selectedHex, useDefaultMain = false)
+                dialog.dismiss()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Icon colour updated to ${findNearestPreset(selectedHex).label}. Force stop if needed.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        btnRow.addView(btnDefault)
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnApply)
+        root.addView(btnRow)
+
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     private fun getApkIcon(file: File): Drawable? {
@@ -1928,20 +2152,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun showTopOverflowMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            popup.setForceShowIcon(true)
+        }
         popup.menu.add("New Folder")
         popup.menu.add("Large & Duplicate Finder")
         popup.menu.add("Icon Pack")
+        val iconColourItem = popup.menu.add("App icon colour").apply {
+            icon = createColorSwatchDrawable(launcherIconHex, 18)
+        }
         popup.menu.add("Private Vault")
         if (currentDir == vaultDir) {
             popup.menu.add("Backup Vault (ZIP)")
         }
         popup.setOnMenuItemClickListener { item ->
-            when (item.title.toString()) {
-                "New Folder" -> showCreateFolderDialog()
-                "Large & Duplicate Finder" -> showLargeAndDuplicateFinder()
-                "Icon Pack" -> showIconPackDialog()
-                "Private Vault" -> openVault()
-                "Backup Vault (ZIP)" -> exportVaultBackupZip()
+            when (item) {
+                iconColourItem -> showAppIconColourDialog()
+                else -> when (item.title.toString()) {
+                    "New Folder" -> showCreateFolderDialog()
+                    "Large & Duplicate Finder" -> showLargeAndDuplicateFinder()
+                    "Icon Pack" -> showIconPackDialog()
+                    "Private Vault" -> openVault()
+                    "Backup Vault (ZIP)" -> exportVaultBackupZip()
+                }
             }
             true
         }
