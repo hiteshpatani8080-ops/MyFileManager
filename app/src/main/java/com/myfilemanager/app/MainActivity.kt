@@ -690,115 +690,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showApkInfoDialog(file: File) {
-        if (!file.exists() || !file.canRead()) {
-            Toast.makeText(this, "APK file not readable", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val pm = packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_META_DATA
-        } else {
-            0
-        }
-        val pkgInfo = try {
-            pm.getPackageArchiveInfo(file.absolutePath, flags)
-        } catch (_: Exception) {
-            null
-        }
-        val appInfo = pkgInfo?.applicationInfo?.apply {
-            sourceDir = file.absolutePath
-            publicSourceDir = file.absolutePath
-        }
-        val label = try {
-            appInfo?.let { pm.getApplicationLabel(it).toString() } ?: file.name
-        } catch (_: Exception) {
-            file.name
-        }
-        val pkgName = pkgInfo?.packageName
-        val versionName = pkgInfo?.versionName ?: "Unknown"
-        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkgInfo?.longVersionCode?.toString() ?: "Unknown"
-        } else {
-            @Suppress("DEPRECATION")
-            pkgInfo?.versionCode?.toString() ?: "Unknown"
-        }
-
-        val installedInfo = if (!pkgName.isNullOrBlank()) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(pkgName, 0)
-                }
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-
-        val actionLabel = if (installedInfo != null) "Update" else "Install"
-        val installedLine = installedInfo?.let { "\nInstalled: ${it.versionName ?: "Unknown"}" } ?: ""
-        val sizeStr = Formatter.formatFileSize(this, file.length())
-
-        AlertDialog.Builder(this)
-            .setTitle(label)
-            .setMessage(
-                "Package: ${pkgName ?: "Check APK / Split APK"}\n" +
-                    "Version: $versionName ($versionCode)$installedLine\n" +
-                    "Size: $sizeStr\n" +
-                    "File: ${file.name}"
-            )
-            .setPositiveButton(actionLabel) { _, _ ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
-                    Toast.makeText(this, "Allow \"Install unknown apps\" for File Manager", Toast.LENGTH_LONG).show()
-                    try {
-                        startActivity(
-                            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                                data = Uri.parse("package:$packageName")
-                            }
-                        )
-                    } catch (_: Exception) {
-                        try {
-                            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES))
-                        } catch (_: Exception) {
-                            Toast.makeText(this, "Cannot open unknown apps settings", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    return@setPositiveButton
-                }
-                try {
-                    val authority = "$packageName.provider"
-                    val uri = FileProvider.getUriForFile(this, authority, file)
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).forEach { resolveInfo ->
-                        grantUriPermission(
-                            resolveInfo.activityInfo.packageName,
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
-                    }
-                    startActivity(Intent.createChooser(intent, actionLabel))
-                } catch (e: IllegalArgumentException) {
-                    Toast.makeText(this, "FileProvider path mismatch — check provider_paths.xml", Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "$actionLabel failed: ${e.message ?: "APK error"}", Toast.LENGTH_LONG).show()
-                }
-            }
-            .setNeutralButton("Share") { _, _ ->
-                selectedFiles.clear()
-                selectedFiles.add(file)
-                shareSelected()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
     private fun renderTxtPreview(file: File): Bitmap? {
         return try {
             val lines = file.bufferedReader().use { reader ->
@@ -2169,9 +2060,6 @@ class MainActivity : AppCompatActivity() {
         val singleAudio = selectedFiles.singleOrNull()?.takeIf {
             !it.isDirectory && it.extension.lowercase(Locale.ROOT) in allAudioExts
         }
-        val singleApk = selectedFiles.singleOrNull()?.takeIf {
-            !it.isDirectory && it.extension.equals("apk", ignoreCase = true)
-        }
 
         popup.menu.add("Copy")
         if (!isVaultView) {
@@ -2181,7 +2069,6 @@ class MainActivity : AppCompatActivity() {
         }
         popup.menu.add(if (isFavView) "Remove from favourites" else "Add to favourites")
         if (singleAudio != null) popup.menu.add("Set as ringtone")
-        if (singleApk != null) popup.menu.add("APK info")
         if (singleFolder != null) {
             popup.menu.add("Change folder icon")
             if (getFolderCustomIconFile(singleFolder) != null) {
@@ -2214,12 +2101,6 @@ class MainActivity : AppCompatActivity() {
                     if (singleAudio != null) {
                         exitSelectionMode()
                         setAudioAsRingtone(singleAudio)
-                    }
-                }
-                "APK info" -> {
-                    if (singleApk != null) {
-                        exitSelectionMode()
-                        showApkInfoDialog(singleApk)
                     }
                 }
                 "Add to favourites" -> {
@@ -4193,10 +4074,6 @@ class MainActivity : AppCompatActivity() {
         }
         if (ext in allAudioExts) {
             showMiniAudioPlayer(file)
-            return
-        }
-        if (ext == "apk") {
-            showApkInfoDialog(file)
             return
         }
         if (ext == "pdf") {
