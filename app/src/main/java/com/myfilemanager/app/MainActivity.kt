@@ -91,6 +91,7 @@ import java.text.SimpleDateFormat
 import java.util.ArrayList
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
@@ -230,6 +231,37 @@ class MainActivity : AppCompatActivity() {
     private var vaultPin: String?
         get() = prefs.getString("vault_pin", null)
         set(v) = prefs.edit().putString("vault_pin", v).apply()
+
+    private fun hashVaultPin(pin: String, salt: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest("$salt:$pin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    private fun hasVaultPin(): Boolean =
+        !prefs.getString("vault_pin_hash", null).isNullOrBlank() || !vaultPin.isNullOrBlank()
+
+    private fun saveVaultPin(pin: String) {
+        val salt = UUID.randomUUID().toString()
+        val hash = hashVaultPin(pin, salt)
+        prefs.edit()
+            .putString("vault_pin_salt", salt)
+            .putString("vault_pin_hash", hash)
+            .remove("vault_pin")
+            .apply()
+    }
+
+    private fun verifyVaultPin(pin: String): Boolean {
+        val salt = prefs.getString("vault_pin_salt", null)
+        val savedHash = prefs.getString("vault_pin_hash", null)
+        if (!salt.isNullOrBlank() && !savedHash.isNullOrBlank()) {
+            return hashVaultPin(pin, salt) == savedHash
+        }
+        val legacyPin = vaultPin ?: return false
+        val ok = pin == legacyPin
+        if (ok) saveVaultPin(pin)
+        return ok
+    }
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var topBarNormal: LinearLayout
@@ -2554,7 +2586,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openVault() {
-        if (vaultPin == null) {
+        if (!hasVaultPin()) {
             openVaultWithCustomPin()
             return
         }
@@ -2596,8 +2628,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openVaultWithCustomPin() {
-        val savedPin = vaultPin
-        val isSetup = savedPin.isNullOrBlank()
+        val isSetup = !hasVaultPin()
         val cyan = Color.parseColor("#38BDF8")
         val cyanDim = Color.parseColor("#6638BDF8")
         val muted = Color.parseColor("#9FB3C8")
@@ -2716,7 +2747,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         1 -> {
                             if (code == firstPin) {
-                                vaultPin = code
+                                saveVaultPin(code)
                                 dialog.dismiss()
                                 loadDirectory(vaultDir)
                                 updateRecyclerLayoutManager()
@@ -2729,7 +2760,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         else -> {
-                            if (code == savedPin) {
+                            if (verifyVaultPin(code)) {
                                 dialog.dismiss()
                                 loadDirectory(vaultDir)
                                 updateRecyclerLayoutManager()
@@ -3725,6 +3756,8 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.execute {
             try {
                 val targetCanonical = targetDir.canonicalPath
+                val maxEntries = 2000
+                val maxTotalBytes = 2L * 1024 * 1024 * 1024
                 var extractedCount = 0
                 var readBytes = 0L
 
@@ -3736,6 +3769,10 @@ class MainActivity : AppCompatActivity() {
                         if (!outCanonical.startsWith(targetCanonical + File.separator) && outCanonical != targetCanonical) {
                             throw SecurityException("Blocked unsafe ZIP entry: ${entry.name}")
                         }
+                        extractedCount++
+                        if (extractedCount > maxEntries) {
+                            throw IllegalStateException("ZIP has too many entries (limit: $maxEntries)")
+                        }
                         if (entry.isDirectory) {
                             outFile.mkdirs()
                         } else {
@@ -3744,12 +3781,14 @@ class MainActivity : AppCompatActivity() {
                                 val buf = ByteArray(64 * 1024)
                                 var n = zis.read(buf)
                                 while (n > 0) {
-                                    fos.write(buf, 0, n)
                                     readBytes += n
+                                    if (readBytes > maxTotalBytes) {
+                                        throw IllegalStateException("ZIP exceeds safe size limit (2 GB)")
+                                    }
+                                    fos.write(buf, 0, n)
                                     n = zis.read(buf)
                                 }
                             }
-                            extractedCount++
                             val pct = ((readBytes * 100f) / totalBytes).toInt().coerceIn(1, 99)
                             runOnUiThread {
                                 pb.progress = pct
