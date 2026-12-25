@@ -94,6 +94,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -132,6 +133,8 @@ class MainActivity : AppCompatActivity() {
     private val ioExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var searchRunnable: Runnable? = null
+    private val scanGeneration = AtomicInteger(0)
+    private var favPathSnapshot: Set<String> = emptySet()
 
     private lateinit var memoryCache: LruCache<String, Bitmap>
     private val apkIconCache = LruCache<String, Drawable>(48)
@@ -154,6 +157,7 @@ class MainActivity : AppCompatActivity() {
 
     private val allVideoExts = setOf("mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "ts", "m4v")
     private val allAudioExts = setOf("mp3", "wav", "m4a", "flac", "ogg", "aac", "opus", "amr")
+    private val archiveExts = setOf("zip", "rar", "7z", "tar", "gz")
     private val textViewerExts = setOf("txt", "json", "log", "xml", "csv", "md", "kt", "java", "py", "html")
 
     private var audioPlayer: MediaPlayer? = null
@@ -181,6 +185,10 @@ class MainActivity : AppCompatActivity() {
     private var launcherAliasSuffix: String
         get() = prefs.getString("launcher_alias_suffix", ".MainActivity") ?: ".MainActivity"
         set(v) = prefs.edit().putString("launcher_alias_suffix", v).apply()
+
+    private fun refreshFavSnapshot() {
+        favPathSnapshot = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toSet()
+    }
 
     private fun currentViewScopeKey(): String {
         val root = Environment.getExternalStorageDirectory()
@@ -351,6 +359,7 @@ class MainActivity : AppCompatActivity() {
         )
         super.onCreate(savedInstanceState)
 
+        refreshFavSnapshot()
         val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024).toInt()
         val cacheSizeKb = (maxMemoryKb / 10).coerceAtLeast(3072)
         memoryCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
@@ -381,6 +390,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshFavSnapshot()
         refreshStorageBar()
         if (pausedAudioByLifecycle) {
             pausedAudioByLifecycle = false
@@ -409,6 +419,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        scanGeneration.incrementAndGet()
         releaseAudioPlayer()
         searchRunnable?.let { mainHandler.removeCallbacks(it) }
         ioExecutor.shutdownNow()
@@ -462,7 +473,7 @@ class MainActivity : AppCompatActivity() {
             "jpg", "jpeg", "png", "webp", "bmp" -> Color.parseColor("#43A047")
             in allAudioExts -> Color.parseColor("#EC407A")
             "pdf" -> Color.parseColor("#E53935")
-            "zip", "rar", "7z", "tar", "gz" -> Color.parseColor("#FB8C00")
+            in archiveExts -> Color.parseColor("#FB8C00")
             "apk" -> Color.parseColor("#7CB342")
             else -> Color.parseColor("#546E7A")
         }
@@ -957,8 +968,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyFavSubtitle(file: File, baseText: String): CharSequence {
-        val favSet = prefs.getStringSet("favourites", emptySet()) ?: emptySet()
-        if (!favSet.contains(file.absolutePath)) return baseText
+        if (!favPathSnapshot.contains(file.absolutePath)) return baseText
         val combined = "♥  $baseText"
         return SpannableString(combined).apply {
             setSpan(
@@ -1768,254 +1778,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadDirectory(dir: File) {
-        currentDir = dir
-        isCategoryView = false
-        activeCategoryName = null
-        updateRecyclerLayoutManager()
-        docTabsScroll.visibility = View.GONE
-        tvEmptyState.visibility = View.GONE
-        tvPath.visibility = View.GONE
-        val isRoot = dir == Environment.getExternalStorageDirectory() && activeTab == "storage"
-        typeSection.visibility = if (isRoot) View.VISIBLE else View.GONE
-        if (isRoot) refreshStorageBar()
-        btnBack.visibility = if (isRoot) View.GONE else View.VISIBLE
-        if (!isSelectionMode) {
-            bottomNavBar.visibility = View.VISIBLE
-        }
-        displayedFiles.clear()
-        fileAdapter.notifyDataSetChanged()
-
-        ioExecutor.execute {
-            val list = dir.listFiles()?.toList() ?: emptyList()
-            val counts = ConcurrentHashMap<String, Int>()
-            list.asSequence().filter { it.isDirectory }.forEach { folder ->
-                counts[folder.absolutePath] = folder.list()?.size ?: 0
-            }
-            val sorted = filterAndSort(list)
-            runOnUiThread {
-                if (isFinishing || isDestroyed || currentDir != dir) return@runOnUiThread
-                folderCountCache.clear()
-                folderCountCache.putAll(counts)
-                displayedFiles = sorted.toMutableList()
-                tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                fileAdapter.notifyDataSetChanged()
-            }
-        }
-    }
-
-    private fun loadRecentFiles() {
-        updateRecyclerLayoutManager()
-        tvEmptyState.visibility = View.GONE
-        tvPath.visibility = View.GONE
-        ioExecutor.execute {
-            val result = mutableListOf<File>()
-            scanQuick(Environment.getExternalStorageDirectory(), result, 2)
-            val recent = result.sortedByDescending { it.lastModified() }.take(50)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                displayedFiles = recent.toMutableList()
-                tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                fileAdapter.notifyDataSetChanged()
-            }
-        }
-    }
-
-    private fun openCategory(cat: String) {
-        if (cat == "Vault") {
-            openVault()
-            return
-        }
-        val root = Environment.getExternalStorageDirectory()
-        if (cat == "Downloads") {
-            tvTitle.text = "Downloads"
-            loadDirectory(File(root, "Download"))
-            return
-        }
-
-        isCategoryView = true
-        activeCategoryName = cat
-        updateRecyclerLayoutManager()
-        typeSection.visibility = View.GONE
-        btnBack.visibility = View.VISIBLE
-        bottomNavBar.visibility = View.GONE
-        tvEmptyState.visibility = View.GONE
-        tvPath.visibility = View.GONE
-        docTabsScroll.visibility = if (cat == "Docs") View.VISIBLE else View.GONE
-        if (cat == "Docs") {
-            activeDocTab = "All"
-            buildDocFilterTabs()
-        }
-        displayedFiles.clear()
-        fileAdapter.notifyDataSetChanged()
-
-        if (cat == "Favourites") {
-            val favs = prefs.getStringSet("favourites", emptySet()) ?: emptySet()
-            allCategoryFiles = favs.map { File(it) }.filter { it.exists() }
-            displayedFiles = allCategoryFiles.toMutableList()
-            tvTitle.text = "Favourites"
-            tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-            fileAdapter.notifyDataSetChanged()
-            return
-        }
-
-        when (cat) {
-            "Camera" -> {
-                val cameraDirs = listOf(File(root, "DCIM/Camera"), File(root, "DCIM"))
-                val cameraPhotoExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
-                val cameraPrefixes = listOf("IMG_", "PXL_", "MVIMG_")
-                tvTitle.text = "Camera"
-                ioExecutor.execute {
-                    val found = mutableListOf<File>()
-                    cameraDirs.filter { it.exists() }.forEach { dir ->
-                        dir.listFiles()?.forEach { f ->
-                            val ext = f.extension.lowercase(Locale.ROOT)
-                            val isCameraPhoto = f.isFile &&
-                                ext in cameraPhotoExts &&
-                                (dir.name.equals("Camera", ignoreCase = true) ||
-                                    cameraPrefixes.any { f.name.startsWith(it, ignoreCase = true) }) &&
-                                !f.name.startsWith("Screenshot", ignoreCase = true)
-                            if (isCameraPhoto) found.add(f)
-                        }
-                    }
-                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || activeCategoryName != "Camera") return@runOnUiThread
-                        allCategoryFiles = sorted
-                        displayedFiles = sorted.toMutableList()
-                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                        fileAdapter.notifyDataSetChanged()
-                    }
-                }
-            }
-            "Screenshots" -> {
-                val screenshotDirs = listOf(
-                    File(root, "DCIM/Screenshots"),
-                    File(root, "Pictures/Screenshots")
-                )
-                val screenRecDirs = listOf(
-                    File(root, "DCIM/ScreenRecorder"),
-                    File(root, "Movies/ScreenRecorder")
-                )
-                val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
-                tvTitle.text = "Screenshots"
-                ioExecutor.execute {
-                    val found = mutableListOf<File>()
-                    screenshotDirs.filter { it.exists() }.forEach { dir ->
-                        dir.listFiles()?.forEach { f ->
-                            if (f.isFile && imgExts.contains(f.extension.lowercase(Locale.ROOT))) found.add(f)
-                        }
-                    }
-                    screenRecDirs.filter { it.exists() }.forEach { dir ->
-                        dir.listFiles()?.forEach { f ->
-                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
-                                found.add(f)
-                            }
-                        }
-                    }
-                    listOf(File(root, "DCIM"), File(root, "Movies")).filter { it.exists() }.forEach { dir ->
-                        dir.listFiles()?.forEach { f ->
-                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
-                                found.add(f)
-                            }
-                        }
-                    }
-                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || activeCategoryName != "Screenshots") return@runOnUiThread
-                        allCategoryFiles = sorted
-                        displayedFiles = sorted.toMutableList()
-                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                        fileAdapter.notifyDataSetChanged()
-                    }
-                }
-            }
-            "Recorder" -> {
-                val cameraDirs = listOf(
-                    File(root, "DCIM/Camera"),
-                    File(root, "DCIM"),
-                    File(root, "Movies/Camera")
-                )
-                val cameraVideoPrefixes = listOf("VID_", "PXL_", "MVI_")
-                tvTitle.text = "Camera Videos"
-                ioExecutor.execute {
-                    val found = mutableListOf<File>()
-                    cameraDirs.filter { it.exists() }.forEach { dir ->
-                        dir.listFiles()?.forEach { f ->
-                            val ext = f.extension.lowercase(Locale.ROOT)
-                            val isCameraVideo = f.isFile &&
-                                ext in allVideoExts &&
-                                !f.name.startsWith("Screenrecorder", ignoreCase = true) &&
-                                (dir.name.equals("Camera", ignoreCase = true) ||
-                                    cameraVideoPrefixes.any { f.name.startsWith(it, ignoreCase = true) })
-                            if (isCameraVideo) found.add(f)
-                        }
-                    }
-                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || activeCategoryName != "Recorder") return@runOnUiThread
-                        allCategoryFiles = sorted
-                        displayedFiles = sorted.toMutableList()
-                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                        fileAdapter.notifyDataSetChanged()
-                    }
-                }
-            }
-            else -> {
-                val exts = when (cat) {
-                    "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp", "json", "log", "md")
-                    "Images" -> setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
-                    "Videos" -> allVideoExts
-                    "Music" -> allAudioExts
-                    "Archives" -> setOf("zip", "rar", "7z", "tar", "gz")
-                    "APKs" -> setOf("apk")
-                    else -> emptySet()
-                }
-                val cameraPath = File(root, "DCIM/Camera").absolutePath
-                val moviesCameraPath = File(root, "Movies/Camera").absolutePath
-                val dcimScreenRecPath = File(root, "DCIM/ScreenRecorder").absolutePath
-                val moviesScreenRecPath = File(root, "Movies/ScreenRecorder").absolutePath
-                val dcimScreenPath = File(root, "DCIM/Screenshots").absolutePath
-                val picScreenPath = File(root, "Pictures/Screenshots").absolutePath
-                val scanDepth = if (cat == "Videos") 4 else 3
-                tvTitle.text = cat
-                ioExecutor.execute {
-                    val found = mutableListOf<File>()
-                    scanByExt(root, exts, found, scanDepth)
-                    val finalFiles = when (cat) {
-                        "Videos" -> found.filter { file ->
-                            val p = file.absolutePath
-                            !p.startsWith(cameraPath) &&
-                                !p.startsWith(moviesCameraPath) &&
-                                !p.startsWith(dcimScreenRecPath) &&
-                                !p.startsWith(moviesScreenRecPath) &&
-                                !file.name.startsWith("Screenrecorder", ignoreCase = true) &&
-                                !file.name.startsWith("VID_", ignoreCase = true)
-                        }
-                        "Images" -> found.filter {
-                            !it.absolutePath.startsWith(dcimScreenPath) &&
-                                !it.absolutePath.startsWith(picScreenPath) &&
-                                !it.absolutePath.startsWith(cameraPath)
-                        }
-                        else -> found
-                    }
-                    val sorted = filterAndSort(finalFiles.distinctBy { it.absolutePath })
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed || activeCategoryName != cat) return@runOnUiThread
-                        allCategoryFiles = sorted
-                        if (cat == "Docs") {
-                            applyDocTabFilter()
-                        } else {
-                            displayedFiles = sorted.toMutableList()
-                            tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                            fileAdapter.notifyDataSetChanged()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private fun scanQuick(dir: File, out: MutableList<File>, depth: Int) {
         if (depth < 0) return
         dir.listFiles()?.forEach { f ->
@@ -2139,6 +1901,7 @@ class MainActivity : AppCompatActivity() {
                     val favs = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toMutableSet()
                     selectedFiles.forEach { favs.add(it.absolutePath) }
                     prefs.edit().putStringSet("favourites", favs).apply()
+                    refreshFavSnapshot()
                     Toast.makeText(this, "Added to favourites", Toast.LENGTH_SHORT).show()
                     exitSelectionMode()
                     fileAdapter.notifyDataSetChanged()
@@ -2147,6 +1910,7 @@ class MainActivity : AppCompatActivity() {
                     val favs = (prefs.getStringSet("favourites", emptySet()) ?: emptySet()).toMutableSet()
                     selectedFiles.forEach { favs.remove(it.absolutePath) }
                     prefs.edit().putStringSet("favourites", favs).apply()
+                    refreshFavSnapshot()
                     Toast.makeText(this, "Removed from favourites", Toast.LENGTH_SHORT).show()
                     exitSelectionMode()
                     openCategory("Favourites")
@@ -3085,12 +2849,14 @@ class MainActivity : AppCompatActivity() {
                 discoverySection.visibility = View.GONE
                 resultsRv.visibility = View.VISIBLE
                 searchRunnable = Runnable {
+                    val gen = scanGeneration.get()
                     ioExecutor.execute {
+                        if (scanGeneration.get() != gen) return@execute
                         val found = mutableListOf<File>()
                         scanByName(Environment.getExternalStorageDirectory(), q, found, 3)
                         val limited = found.take(60)
                         runOnUiThread {
-                            if (isFinishing || isDestroyed || !dialog.isShowing) return@runOnUiThread
+                            if (isFinishing || isDestroyed || !dialog.isShowing || scanGeneration.get() != gen) return@runOnUiThread
                             searchResults.clear()
                             searchResults.addAll(limited)
                             searchAdapter.notifyDataSetChanged()
@@ -3720,7 +3486,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     dlg.dismiss()
-                    Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Compress failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -4377,12 +4143,14 @@ class MainActivity : AppCompatActivity() {
                     "Add to favourites" -> {
                         favSet.add(currentFile.absolutePath)
                         prefs.edit().putStringSet("favourites", favSet).apply()
+                        refreshFavSnapshot()
                         fileAdapter.notifyDataSetChanged()
                         Toast.makeText(this, "Added to favourites", Toast.LENGTH_SHORT).show()
                     }
                     "Remove from favourites" -> {
                         favSet.remove(currentFile.absolutePath)
                         prefs.edit().putStringSet("favourites", favSet).apply()
+                        refreshFavSnapshot()
                         fileAdapter.notifyDataSetChanged()
                         Toast.makeText(this, "Removed from favourites", Toast.LENGTH_SHORT).show()
                     }
@@ -4887,7 +4655,7 @@ class MainActivity : AppCompatActivity() {
                             if (bmp != null) {
                                 memoryCache.put(memKey, bmp)
                                 runOnUiThread {
-                                    if (holder.icon.tag == file.absolutePath) {
+                                    if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                         holder.icon.setImageBitmap(bmp)
                                     }
                                 }
@@ -4908,7 +4676,7 @@ class MainActivity : AppCompatActivity() {
                                     if (bmp != null) {
                                         memoryCache.put("global_custom_folder_icon", bmp)
                                         runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
+                                            if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                                 holder.icon.setImageBitmap(bmp)
                                             }
                                         }
@@ -4941,7 +4709,9 @@ class MainActivity : AppCompatActivity() {
                                 val bmp = getCachedThumbnail(file, isVid)
                                 if (bmp != null) {
                                     runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) holder.icon.setImageBitmap(bmp)
+                                        if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
+                                            holder.icon.setImageBitmap(bmp)
+                                        }
                                     }
                                 }
                             }
@@ -4975,7 +4745,7 @@ class MainActivity : AppCompatActivity() {
                                     if (res.isLocked) {
                                         prefs.edit().putBoolean(lockKey, true).apply()
                                         runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
+                                            if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                                 holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
                                                 holder.icon.setImageResource(R.drawable.ic_cat_vault)
                                                 holder.badge.text = "LOCKED"
@@ -4985,7 +4755,7 @@ class MainActivity : AppCompatActivity() {
                                     } else if (res.bitmap != null) {
                                         memoryCache.put(memKey, res.bitmap)
                                         runOnUiThread {
-                                            if (holder.icon.tag == file.absolutePath) {
+                                            if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                                 holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                                                 holder.icon.setImageBitmap(res.bitmap)
                                             }
@@ -5009,7 +4779,7 @@ class MainActivity : AppCompatActivity() {
                                 if (bmp != null) {
                                     memoryCache.put(memKey, bmp)
                                     runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) {
+                                        if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                             holder.icon.scaleType = ImageView.ScaleType.CENTER_CROP
                                             holder.icon.setImageBitmap(bmp)
                                         }
@@ -5031,13 +4801,17 @@ class MainActivity : AppCompatActivity() {
                                 if (apkDrawable != null) {
                                     apkIconCache.put(file.absolutePath, apkDrawable)
                                     runOnUiThread {
-                                        if (holder.icon.tag == file.absolutePath) {
+                                        if (!isFinishing && !isDestroyed && holder.icon.tag == file.absolutePath) {
                                             holder.icon.setImageDrawable(apkDrawable)
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    extLower in archiveExts -> {
+                        holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        holder.icon.setImageResource(R.drawable.ic_cat_archives)
                     }
                     else -> {
                         holder.icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
