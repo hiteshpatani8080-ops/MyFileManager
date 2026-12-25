@@ -2833,14 +2833,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun moveSelectedToVault() {
-        selectedFiles.forEach { file ->
-            val dest = File(vaultDir, file.name)
-            file.copyRecursively(dest, overwrite = true)
-            file.deleteRecursively()
+        val targets = selectedFiles.toList()
+        var moved = 0
+        var failed = 0
+
+        targets.forEach { file ->
+            try {
+                if (!file.exists()) {
+                    failed++
+                    return@forEach
+                }
+                val dest = File(vaultDir, file.name)
+                val copied = file.copyRecursively(dest, overwrite = true)
+                val verified = if (file.isDirectory) {
+                    copied && dest.isDirectory
+                } else {
+                    copied && dest.exists() && dest.length() == file.length()
+                }
+                if (verified) {
+                    file.deleteRecursively()
+                    moved++
+                } else {
+                    failed++
+                }
+            } catch (_: Exception) {
+                failed++
+            }
         }
+
         exitSelectionMode()
         loadDirectory(currentDir)
-        Toast.makeText(this, "Moved to Private Vault", Toast.LENGTH_SHORT).show()
+        val msg = if (failed == 0) {
+            "Moved $moved to Private Vault"
+        } else {
+            "Moved $moved, failed $failed (originals kept)"
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     private fun showMiSearchScreen() {
@@ -4054,6 +4082,17 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun launchApkIntent(apkFile: File, useChooser: Boolean) {
+        val apkUri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
+        val baseIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val intentToStart = if (useChooser) Intent.createChooser(baseIntent, "Open with") else baseIntent
+        startActivity(intentToStart)
+    }
+
     private fun installApk(apkFile: File) {
         if (!apkFile.exists()) return
 
@@ -4076,26 +4115,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
-            val apkUri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
+            val probeIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    FileProvider.getUriForFile(this, "$packageName.provider", apkFile),
+                    "application/vnd.android.package-archive"
+                )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            startActivity(installIntent)
+            if (probeIntent.resolveActivity(packageManager) != null) {
+                launchApkIntent(apkFile, useChooser = false)
+            } else {
+                launchApkIntent(apkFile, useChooser = true)
+            }
         } catch (_: Exception) {
             AlertDialog.Builder(this)
                 .setTitle(apkFile.name)
                 .setItems(arrayOf("Open with", "Details")) { _, which ->
                     if (which == 0) {
                         try {
-                            val uri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "application/vnd.android.package-archive")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(Intent.createChooser(intent, "Open with"))
+                            launchApkIntent(apkFile, useChooser = true)
                         } catch (e: Exception) {
                             Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
                         }
