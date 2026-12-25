@@ -1778,6 +1778,259 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun loadDirectory(dir: File) {
+        val gen = scanGeneration.incrementAndGet()
+        currentDir = dir
+        isCategoryView = false
+        activeCategoryName = null
+        updateRecyclerLayoutManager()
+        docTabsScroll.visibility = View.GONE
+        tvEmptyState.visibility = View.GONE
+        tvPath.visibility = View.GONE
+        val isRoot = dir == Environment.getExternalStorageDirectory() && activeTab == "storage"
+        typeSection.visibility = if (isRoot) View.VISIBLE else View.GONE
+        if (isRoot) refreshStorageBar()
+        btnBack.visibility = if (isRoot) View.GONE else View.VISIBLE
+        if (!isSelectionMode) {
+            bottomNavBar.visibility = View.VISIBLE
+        }
+        displayedFiles.clear()
+        fileAdapter.notifyDataSetChanged()
+
+        ioExecutor.execute {
+            if (scanGeneration.get() != gen) return@execute
+            val list = dir.listFiles()?.toList() ?: emptyList()
+            val counts = ConcurrentHashMap<String, Int>()
+            list.asSequence().filter { it.isDirectory }.forEach { folder ->
+                counts[folder.absolutePath] = folder.list()?.size ?: 0
+            }
+            val sorted = filterAndSort(list)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || scanGeneration.get() != gen || currentDir != dir) return@runOnUiThread
+                folderCountCache.clear()
+                folderCountCache.putAll(counts)
+                displayedFiles = sorted.toMutableList()
+                tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                fileAdapter.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun loadRecentFiles() {
+        val gen = scanGeneration.incrementAndGet()
+        updateRecyclerLayoutManager()
+        tvEmptyState.visibility = View.GONE
+        tvPath.visibility = View.GONE
+        ioExecutor.execute {
+            if (scanGeneration.get() != gen) return@execute
+            val result = mutableListOf<File>()
+            scanQuick(Environment.getExternalStorageDirectory(), result, 2)
+            val recent = result.sortedByDescending { it.lastModified() }.take(50)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || scanGeneration.get() != gen) return@runOnUiThread
+                displayedFiles = recent.toMutableList()
+                tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                fileAdapter.notifyDataSetChanged()
+            }
+        }
+    }
+
+    private fun openCategory(cat: String) {
+        if (cat == "Vault") {
+            openVault()
+            return
+        }
+        val root = Environment.getExternalStorageDirectory()
+        if (cat == "Downloads") {
+            tvTitle.text = "Downloads"
+            loadDirectory(File(root, "Download"))
+            return
+        }
+
+        val gen = scanGeneration.incrementAndGet()
+        isCategoryView = true
+        activeCategoryName = cat
+        updateRecyclerLayoutManager()
+        typeSection.visibility = View.GONE
+        btnBack.visibility = View.VISIBLE
+        bottomNavBar.visibility = View.GONE
+        tvEmptyState.visibility = View.GONE
+        tvPath.visibility = View.GONE
+        docTabsScroll.visibility = if (cat == "Docs") View.VISIBLE else View.GONE
+        if (cat == "Docs") {
+            activeDocTab = "All"
+            buildDocFilterTabs()
+        }
+        displayedFiles.clear()
+        fileAdapter.notifyDataSetChanged()
+
+        if (cat == "Favourites") {
+            refreshFavSnapshot()
+            allCategoryFiles = favPathSnapshot.map { File(it) }.filter { it.exists() }
+            displayedFiles = allCategoryFiles.toMutableList()
+            tvTitle.text = "Favourites"
+            tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+            fileAdapter.notifyDataSetChanged()
+            return
+        }
+
+        when (cat) {
+            "Camera" -> {
+                val cameraDirs = listOf(File(root, "DCIM/Camera"), File(root, "DCIM"))
+                val cameraPhotoExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+                val cameraPrefixes = listOf("IMG_", "PXL_", "MVIMG_")
+                tvTitle.text = "Camera"
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    cameraDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            val isCameraPhoto = f.isFile &&
+                                ext in cameraPhotoExts &&
+                                (dir.name.equals("Camera", ignoreCase = true) ||
+                                    cameraPrefixes.any { f.name.startsWith(it, ignoreCase = true) }) &&
+                                !f.name.startsWith("Screenshot", ignoreCase = true)
+                            if (isCameraPhoto) found.add(f)
+                        }
+                    }
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || scanGeneration.get() != gen || activeCategoryName != "Camera") return@runOnUiThread
+                        allCategoryFiles = sorted
+                        displayedFiles = sorted.toMutableList()
+                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
+            "Screenshots" -> {
+                val screenshotDirs = listOf(
+                    File(root, "DCIM/Screenshots"),
+                    File(root, "Pictures/Screenshots")
+                )
+                val screenRecDirs = listOf(
+                    File(root, "DCIM/ScreenRecorder"),
+                    File(root, "Movies/ScreenRecorder")
+                )
+                val imgExts = setOf("jpg", "jpeg", "png", "webp", "bmp")
+                tvTitle.text = "Screenshots"
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    screenshotDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && imgExts.contains(f.extension.lowercase(Locale.ROOT))) found.add(f)
+                        }
+                    }
+                    screenRecDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                                found.add(f)
+                            }
+                        }
+                    }
+                    listOf(File(root, "DCIM"), File(root, "Movies")).filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && f.extension.lowercase(Locale.ROOT) == "mp4" && f.name.startsWith("Screenrecorder", ignoreCase = true)) {
+                                found.add(f)
+                            }
+                        }
+                    }
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || scanGeneration.get() != gen || activeCategoryName != "Screenshots") return@runOnUiThread
+                        allCategoryFiles = sorted
+                        displayedFiles = sorted.toMutableList()
+                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
+            "Recorder" -> {
+                val cameraDirs = listOf(
+                    File(root, "DCIM/Camera"),
+                    File(root, "DCIM"),
+                    File(root, "Movies/Camera")
+                )
+                val cameraVideoPrefixes = listOf("VID_", "PXL_", "MVI_")
+                tvTitle.text = "Camera Videos"
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    cameraDirs.filter { it.exists() }.forEach { dir ->
+                        dir.listFiles()?.forEach { f ->
+                            val ext = f.extension.lowercase(Locale.ROOT)
+                            val isCameraVideo = f.isFile &&
+                                ext in allVideoExts &&
+                                !f.name.startsWith("Screenrecorder", ignoreCase = true) &&
+                                (dir.name.equals("Camera", ignoreCase = true) ||
+                                    cameraVideoPrefixes.any { f.name.startsWith(it, ignoreCase = true) })
+                            if (isCameraVideo) found.add(f)
+                        }
+                    }
+                    val sorted = filterAndSort(found.distinctBy { it.absolutePath })
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || scanGeneration.get() != gen || activeCategoryName != "Recorder") return@runOnUiThread
+                        allCategoryFiles = sorted
+                        displayedFiles = sorted.toMutableList()
+                        tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                        fileAdapter.notifyDataSetChanged()
+                    }
+                }
+            }
+            else -> {
+                val exts = when (cat) {
+                    "Docs" -> setOf("pdf", "doc", "docx", "txt", "xls", "xlsx", "ppt", "pptx", "csv", "rtf", "odt", "ods", "odp", "json", "log", "md")
+                    "Images" -> setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+                    "Videos" -> allVideoExts
+                    "Music" -> allAudioExts
+                    "Archives" -> archiveExts
+                    "APKs" -> setOf("apk")
+                    else -> emptySet()
+                }
+                val cameraPath = File(root, "DCIM/Camera").absolutePath
+                val moviesCameraPath = File(root, "Movies/Camera").absolutePath
+                val dcimScreenRecPath = File(root, "DCIM/ScreenRecorder").absolutePath
+                val moviesScreenRecPath = File(root, "Movies/ScreenRecorder").absolutePath
+                val dcimScreenPath = File(root, "DCIM/Screenshots").absolutePath
+                val picScreenPath = File(root, "Pictures/Screenshots").absolutePath
+                val scanDepth = if (cat == "Videos") 4 else 3
+                tvTitle.text = cat
+                ioExecutor.execute {
+                    val found = mutableListOf<File>()
+                    scanByExt(root, exts, found, scanDepth)
+                    val finalFiles = when (cat) {
+                        "Videos" -> found.filter { file ->
+                            val p = file.absolutePath
+                            !p.startsWith(cameraPath) &&
+                                !p.startsWith(moviesCameraPath) &&
+                                !p.startsWith(dcimScreenRecPath) &&
+                                !p.startsWith(moviesScreenRecPath) &&
+                                !file.name.startsWith("Screenrecorder", ignoreCase = true) &&
+                                !file.name.startsWith("VID_", ignoreCase = true)
+                        }
+                        "Images" -> found.filter {
+                            !it.absolutePath.startsWith(dcimScreenPath) &&
+                                !it.absolutePath.startsWith(picScreenPath) &&
+                                !it.absolutePath.startsWith(cameraPath)
+                        }
+                        else -> found
+                    }
+                    val sorted = filterAndSort(finalFiles.distinctBy { it.absolutePath })
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || scanGeneration.get() != gen || activeCategoryName != cat) return@runOnUiThread
+                        allCategoryFiles = sorted
+                        if (cat == "Docs") {
+                            applyDocTabFilter()
+                        } else {
+                            displayedFiles = sorted.toMutableList()
+                            tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                            fileAdapter.notifyDataSetChanged()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun scanQuick(dir: File, out: MutableList<File>, depth: Int) {
         if (depth < 0) return
         dir.listFiles()?.forEach { f ->
