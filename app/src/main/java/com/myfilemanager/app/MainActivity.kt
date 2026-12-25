@@ -4083,7 +4083,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchApkIntent(apkFile: File, useChooser: Boolean) {
-        val apkUri = FileProvider.getUriForFile(this, "$packageName.provider", apkFile)
+        val apkUri = FileProvider.getUriForFile(this@MainActivity, "$packageName.provider", apkFile)
         val baseIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -4115,11 +4115,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         try {
+            val apkUri = FileProvider.getUriForFile(this@MainActivity, "$packageName.provider", apkFile)
             val probeIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(
-                    FileProvider.getUriForFile(this, "$packageName.provider", apkFile),
-                    "application/vnd.android.package-archive"
-                )
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             if (probeIntent.resolveActivity(packageManager) != null) {
