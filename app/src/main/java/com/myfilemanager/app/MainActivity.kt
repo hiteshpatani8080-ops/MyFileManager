@@ -3053,24 +3053,141 @@ class MainActivity : AppCompatActivity() {
         val searchResults = mutableListOf<File>()
         val searchAdapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                val tv = TextView(this@MainActivity).apply {
-                    textSize = 14f
-                    setTextColor(Color.WHITE)
-                    setPadding(dp(10), dp(12), dp(10), dp(12))
+                val row = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     )
                 }
-                return object : RecyclerView.ViewHolder(tv) {}
+                val icon = ImageView(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                        rightMargin = dp(12)
+                    }
+                }
+                val textCol = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val tvName = TextView(this@MainActivity).apply {
+                    textSize = 14f
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                }
+                val tvMeta = TextView(this@MainActivity).apply {
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#9E9E9E"))
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                textCol.addView(tvName)
+                textCol.addView(tvMeta)
+                row.addView(icon)
+                row.addView(textCol)
+                row.tag = Triple(icon, tvName, tvMeta)
+                return object : RecyclerView.ViewHolder(row) {}
             }
             override fun getItemCount() = searchResults.size
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                 val f = searchResults[position]
-                val tv = holder.itemView as TextView
-                tv.text = (if (f.isDirectory) "📁  " else "📄  ") + f.name
-                tv.setOnClickListener {
+                @Suppress("UNCHECKED_CAST")
+                val (icon, tvName, tvMeta) = holder.itemView.tag as Triple<ImageView, TextView, TextView>
+                tvName.text = f.name
+                val extLower = f.extension.lowercase(Locale.ROOT)
+                val dateStr = dateFormatter.format(Date(f.lastModified()))
+                tvMeta.text = if (f.isDirectory) {
+                    "Folder  |  $dateStr"
+                } else {
+                    val sizeStr = Formatter.formatFileSize(this@MainActivity, f.length())
+                    if (extLower.isNotEmpty()) "${extLower.uppercase(Locale.ROOT)}  |  $sizeStr  |  $dateStr" else "$sizeStr  |  $dateStr"
+                }
+                icon.tag = f.absolutePath
+                when {
+                    f.isDirectory -> {
+                        icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                        icon.setImageResource(R.drawable.ic_folder_3d)
+                    }
+                    extLower in listOf("jpg", "jpeg", "png", "webp", "bmp", "gif") || extLower in allVideoExts -> {
+                        val isVid = extLower in allVideoExts
+                        icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                        icon.setImageResource(if (isVid) android.R.drawable.ic_media_play else android.R.drawable.ic_menu_gallery)
+                        val memBmp = memoryCache.get(getCacheKey(f))
+                        if (memBmp != null) {
+                            icon.setImageBitmap(memBmp)
+                        } else {
+                            ioExecutor.execute {
+                                if (icon.tag != f.absolutePath) return@execute
+                                val bmp = getCachedThumbnail(f, isVid)
+                                if (bmp != null) {
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed && dialog.isShowing && icon.tag == f.absolutePath) {
+                                            icon.setImageBitmap(bmp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extLower in allAudioExts -> {
+                        icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        icon.setImageResource(R.drawable.ic_cat_music)
+                    }
+                    extLower == "apk" -> {
+                        icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        val cachedApk = apkIconCache.get(f.absolutePath)
+                        if (cachedApk != null) {
+                            icon.setImageDrawable(cachedApk)
+                        } else {
+                            icon.setImageResource(R.drawable.ic_cat_apks)
+                            ioExecutor.execute {
+                                if (icon.tag != f.absolutePath) return@execute
+                                val d = getApkIcon(f)
+                                if (d != null) {
+                                    apkIconCache.put(f.absolutePath, d)
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed && dialog.isShowing && icon.tag == f.absolutePath) {
+                                            icon.setImageDrawable(d)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    extLower in archiveExts -> {
+                        icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        icon.setImageResource(R.drawable.ic_cat_archives)
+                    }
+                    else -> {
+                        icon.scaleType = ImageView.ScaleType.CENTER_INSIDE
+                        icon.setImageResource(android.R.drawable.ic_menu_save)
+                    }
+                }
+                holder.itemView.setOnClickListener {
+                    val imgExts = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+                    val isImage = !f.isDirectory && extLower in imgExts
+                    val searchImages = if (isImage) {
+                        searchResults.filter { !it.isDirectory && it.extension.lowercase(Locale.ROOT) in imgExts }
+                    } else {
+                        emptyList()
+                    }
+                    val idx = if (isImage) {
+                        searchImages.indexOfFirst { it.absolutePath == f.absolutePath }.coerceAtLeast(0)
+                    } else {
+                        0
+                    }
                     dialog.dismiss()
-                    openFile(f)
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        if (isImage) {
+                            showMiImageViewer(if (searchImages.isNotEmpty()) searchImages else listOf(f), idx)
+                        } else {
+                            openFile(f)
+                        }
+                    }
                 }
             }
         }
