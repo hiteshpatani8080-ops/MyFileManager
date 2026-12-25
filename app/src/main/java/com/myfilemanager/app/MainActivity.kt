@@ -3094,8 +3094,10 @@ class MainActivity : AppCompatActivity() {
             override fun getItemCount() = searchResults.size
             override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
                 val f = searchResults[position]
-                @Suppress("UNCHECKED_CAST")
-                val (icon, tvName, tvMeta) = holder.itemView.tag as Triple<ImageView, TextView, TextView>
+                val holderTag = holder.itemView.tag as? Triple<*, *, *>
+                val icon = holderTag?.first as? ImageView ?: return
+                val tvName = holderTag.second as? TextView ?: return
+                val tvMeta = holderTag.third as? TextView ?: return
                 tvName.text = f.name
                 val extLower = f.extension.lowercase(Locale.ROOT)
                 val dateStr = dateFormatter.format(Date(f.lastModified()))
