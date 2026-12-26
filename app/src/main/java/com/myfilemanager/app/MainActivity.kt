@@ -2104,8 +2104,12 @@ class MainActivity : AppCompatActivity() {
         val isFavView = isCategoryView && activeCategoryName == "Favourites"
         val isVaultView = currentDir == vaultDir
         val singleFolder = selectedFiles.singleOrNull()?.takeIf { it.isDirectory }
-        val singleAudio = selectedFiles.singleOrNull()?.takeIf {
-            !it.isDirectory && it.extension.lowercase(Locale.ROOT) in allAudioExts
+        val singleFile = selectedFiles.singleOrNull()?.takeIf { !it.isDirectory }
+        val singleVideo = singleFile?.takeIf {
+            it.extension.lowercase(Locale.ROOT) in allVideoExts
+        }
+        val singleAudio = singleFile?.takeIf {
+            it.extension.lowercase(Locale.ROOT) in allAudioExts
         }
 
         popup.menu.add("Copy")
@@ -2115,6 +2119,7 @@ class MainActivity : AppCompatActivity() {
             popup.menu.add("Remove from vault")
         }
         popup.menu.add(if (isFavView) "Remove from favourites" else "Add to favourites")
+        if (singleVideo != null) popup.menu.add("Open with")
         if (singleAudio != null) popup.menu.add("Set as ringtone")
         if (singleFolder != null) {
             popup.menu.add("Change folder icon")
@@ -2143,6 +2148,12 @@ class MainActivity : AppCompatActivity() {
                     val targets = selectedFiles.toList()
                     exitSelectionMode()
                     openDestinationPicker(targets, moveMode = true)
+                }
+                "Open with" -> {
+                    if (singleVideo != null) {
+                        exitSelectionMode()
+                        openVideoWithChooser(singleVideo)
+                    }
                 }
                 "Set as ringtone" -> {
                     if (singleAudio != null) {
@@ -4388,6 +4399,26 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent.createChooser(intent, "Open with"))
         } catch (e: Exception) {
             Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openVideoWithChooser(file: File) {
+        if (!file.exists()) return
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+            val mime = MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT))
+                ?.takeIf { it.startsWith("video/") } ?: "video/*"
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(viewIntent, "Open with").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(chooser)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Cannot open video: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
