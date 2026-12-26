@@ -4335,7 +4335,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (ext in allVideoExts) {
-            openVideoWithChooser(file)
+            showMiVideoPlayer(file)
             return
         }
         if (ext in allAudioExts) {
@@ -4388,27 +4388,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent.createChooser(intent, "Open with"))
         } catch (e: Exception) {
             Toast.makeText(this, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-
-
-    private fun openVideoWithChooser(file: File) {
-        if (!file.exists()) return
-        try {
-            val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
-            val mime = MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(file.extension.lowercase(Locale.ROOT))
-                ?.takeIf { it.startsWith("video/") } ?: "video/*"
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(viewIntent, "Open with").apply {
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(chooser)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Cannot open video: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
