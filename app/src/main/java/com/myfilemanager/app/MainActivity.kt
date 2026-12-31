@@ -70,6 +70,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -77,6 +78,10 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -236,6 +241,9 @@ class MainActivity : AppCompatActivity() {
         set(v) = prefs.edit().putBoolean("vault_fingerprint", v).apply()
 
     private val vaultDir: File by lazy { File(filesDir, "private_vault").apply { mkdirs() } }
+    private var vaultFailedAttempts = 0
+    private var vaultLockoutUntilMs = 0L
+    private var permissionPromptShown = false
     private var vaultPin: String?
         get() = prefs.getString("vault_pin", null)
         set(v) = prefs.edit().putString("vault_pin", v).apply()
@@ -369,6 +377,8 @@ class MainActivity : AppCompatActivity() {
         checkStoragePermission()
         buildUI()
         setContentView(rootContainer)
+        setupBackDispatcher()
+        applyEdgeToEdgeInsets()
         refreshStorageBar()
         loadDirectory(currentDir)
     }
@@ -428,17 +438,70 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkStoragePermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
+            if (!Environment.isExternalStorageManager() && !permissionPromptShown) {
+                permissionPromptShown = true
                 try {
                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                         data = Uri.parse("package:$packageName")
                     }
                     startActivity(intent)
                 } catch (_: Exception) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    try {
+                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
+    }
+
+    private fun setupBackDispatcher() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                this@MainActivity.onBackPressed()
+            }
+        })
+    }
+
+    private fun applyEdgeToEdgeInsets() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val baseTopLeft = topBarNormal.paddingLeft
+        val baseTopTop = topBarNormal.paddingTop
+        val baseTopRight = topBarNormal.paddingRight
+        val baseNavBottom = bottomNavBar.paddingBottom
+        val baseActionBottom = bottomActionBar.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBarNormal.setPadding(
+                baseTopLeft + safe.left,
+                baseTopTop + safe.top,
+                baseTopRight + safe.right,
+                topBarNormal.paddingBottom
+            )
+            topBarSelection.setPadding(
+                baseTopLeft + safe.left,
+                baseTopTop + safe.top,
+                baseTopRight + safe.right,
+                topBarSelection.paddingBottom
+            )
+            bottomNavBar.setPadding(
+                safe.left,
+                bottomNavBar.paddingTop,
+                safe.right,
+                baseNavBottom + safe.bottom
+            )
+            bottomActionBar.setPadding(
+                safe.left,
+                bottomActionBar.paddingTop,
+                safe.right,
+                baseActionBottom + safe.bottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
     }
 
     private fun bgColor() = if (isDarkMode) Color.parseColor("#000000") else Color.parseColor("#F5F5F5")
@@ -2558,23 +2621,28 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(12).toFloat()
             }
             setOnClickListener {
-                targets.forEach { it.deleteRecursively() }
-                val deletedPaths = targets.map { it.absolutePath }.toSet()
-                allCategoryFiles = allCategoryFiles.filterNot { it.absolutePath in deletedPaths }
-                displayedFiles.removeAll { it.absolutePath in deletedPaths }
                 sheet.dismiss()
-                exitSelectionMode()
-                refreshStorageBar()
-                if (isCategoryView && activeCategoryName != null) {
-                    val cat = activeCategoryName!!
-                    tvTitle.text = cat
-                    tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
-                    fileAdapter.notifyDataSetChanged()
-                    openCategory(cat)
-                } else {
-                    loadDirectory(currentDir)
+                ioExecutor.execute {
+                    targets.forEach { it.deleteRecursively() }
+                    val deletedPaths = targets.map { it.absolutePath }.toSet()
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        allCategoryFiles = allCategoryFiles.filterNot { it.absolutePath in deletedPaths }
+                        displayedFiles.removeAll { it.absolutePath in deletedPaths }
+                        exitSelectionMode()
+                        refreshStorageBar()
+                        if (isCategoryView && activeCategoryName != null) {
+                            val cat = activeCategoryName!!
+                            tvTitle.text = cat
+                            tvEmptyState.visibility = if (displayedFiles.isEmpty()) View.VISIBLE else View.GONE
+                            fileAdapter.notifyDataSetChanged()
+                            openCategory(cat)
+                        } else {
+                            loadDirectory(currentDir)
+                        }
+                        Toast.makeText(this@MainActivity, "Deleted", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                Toast.makeText(this@MainActivity, "Deleted", Toast.LENGTH_SHORT).show()
             }
         }
         btnRow.addView(btnCancel)
@@ -2757,6 +2825,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         fun onDigit(d: Char) {
+            val now = SystemClock.elapsedRealtime()
+            if (now < vaultLockoutUntilMs) {
+                val secs = ((vaultLockoutUntilMs - now) / 1000L).coerceAtLeast(1L)
+                tvSubPin.text = "Locked. Try again in ${secs}s"
+                tvSubPin.setTextColor(Color.parseColor("#FF6B6B"))
+                return
+            }
             if (locked || input.length >= 4) return
             input.append(d)
             syncDots()
@@ -2794,7 +2869,14 @@ class MainActivity : AppCompatActivity() {
                                 updateRecyclerLayoutManager()
                                 tvTitle.text = "Private Vault"
                             } else {
-                                shakeError("Wrong Vault PIN")
+                                vaultFailedAttempts++
+                                if (vaultFailedAttempts >= 5) {
+                                    vaultLockoutUntilMs = SystemClock.elapsedRealtime() + 30_000L
+                                    vaultFailedAttempts = 0
+                                    shakeError("Too many tries. Wait 30s")
+                                } else {
+                                    shakeError("Wrong Vault PIN (${5 - vaultFailedAttempts} left)")
+                                }
                             }
                         }
                     }
@@ -2893,41 +2975,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun moveSelectedToVault() {
         val targets = selectedFiles.toList()
-        var moved = 0
-        var failed = 0
+        ioExecutor.execute {
+            var moved = 0
+            var failed = 0
 
-        targets.forEach { file ->
-            try {
-                if (!file.exists()) {
+            targets.forEach { file ->
+                try {
+                    if (!file.exists()) {
+                        failed++
+                        return@forEach
+                    }
+                    val dest = File(vaultDir, file.name)
+                    val copied = file.copyRecursively(dest, overwrite = true)
+                    val verified = if (file.isDirectory) {
+                        copied && dest.isDirectory
+                    } else {
+                        copied && dest.exists() && dest.length() == file.length()
+                    }
+                    if (verified) {
+                        file.deleteRecursively()
+                        moved++
+                    } else {
+                        failed++
+                    }
+                } catch (_: Exception) {
                     failed++
-                    return@forEach
                 }
-                val dest = File(vaultDir, file.name)
-                val copied = file.copyRecursively(dest, overwrite = true)
-                val verified = if (file.isDirectory) {
-                    copied && dest.isDirectory
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                exitSelectionMode()
+                loadDirectory(currentDir)
+                val msg = if (failed == 0) {
+                    "Moved $moved to Private Vault"
                 } else {
-                    copied && dest.exists() && dest.length() == file.length()
+                    "Moved $moved, failed $failed (originals kept)"
                 }
-                if (verified) {
-                    file.deleteRecursively()
-                    moved++
-                } else {
-                    failed++
-                }
-            } catch (_: Exception) {
-                failed++
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
-
-        exitSelectionMode()
-        loadDirectory(currentDir)
-        val msg = if (failed == 0) {
-            "Moved $moved to Private Vault"
-        } else {
-            "Moved $moved, failed $failed (originals kept)"
-        }
-        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
 
     private fun showMiSearchScreen() {
@@ -3293,9 +3380,17 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("OK") { _, _ ->
                 val newName = input.text.toString().trim()
                 if (newName.isNotEmpty()) {
-                    file.renameTo(File(file.parentFile, newName))
-                    exitSelectionMode()
-                    loadDirectory(currentDir)
+                    ioExecutor.execute {
+                        val ok = file.renameTo(File(file.parentFile, newName))
+                        runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
+                            if (!ok) {
+                                Toast.makeText(this@MainActivity, "Could not rename", Toast.LENGTH_SHORT).show()
+                            }
+                            exitSelectionMode()
+                            loadDirectory(currentDir)
+                        }
+                    }
                 }
             }
             .setNegativeButton("Cancel", null)
